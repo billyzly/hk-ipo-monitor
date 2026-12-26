@@ -2,7 +2,7 @@
 
 **香港 IPO 市场月度研究工具 · Hong Kong IPO research toolkit**
 
-[中文介绍](#中文介绍) · [English overview](#english) · [快速运行](#快速运行) · [MIT](LICENSE)
+[公开月报](#公开月报样例) · [数据验收](#数据质量检查示例) · [中文介绍](#中文介绍) · [English overview](#english) · [快速运行](#快速运行) · [MIT](LICENSE)
 
 Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public filings. Follow the evidence from each listing to a monthly report and a source-linked workbook.
 
@@ -10,7 +10,74 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-### 研究范围
+## 公开月报样例
+
+**[下载 2025 年 3 月样例月报 · PDF](https://github.com/billyzly/hk-ipo-monitor/raw/refs/heads/main/examples/HK_IPO_Monitor_202503_Sample.pdf)**　·　[在线预览](examples/HK_IPO_Monitor_202503_Sample.pdf)　·　[English overview](#english)
+
+这份 5 页历史回溯样例使用公开披露数据，涵盖月度概览、发行明细、保荐人排名、AH 股价差和数据验收。点击 PDF 第 2 页的发行人名称，可查看对应配发公告。
+
+### PDF 月度概览
+
+3 月核心 IPO 募资 96.68 亿港元，其中蜜雪集团、赤峰黄金和南山铝业国际合计占 89.2%。剔除规模最大的蜜雪集团后，余下五宗仍募资 62.13 亿港元，超过 1 月全月。
+
+[![2025 年 3 月 PDF 月度概览，含各月募资额与前三大项目占比](examples/monthly-overview.png)](examples/HK_IPO_Monitor_202503_Sample.pdf)
+
+### Excel 保荐人排行榜
+
+一季度，华泰国际、高盛和瑞银各参与 3 宗上市，并列第一。瑞银参与的找钢集团属于 De-SPAC 交易，计入全口径项目数，不分摊核心 IPO 募资额。
+
+![Excel 保荐人排名工作表，列示一季度 19 家机构的项目数、分摊募资额和金额份额](examples/sponsor-ranking.png)
+
+## 数据采集与验收流程
+
+```mermaid
+flowchart TD
+    A["确定报告月、截止日及统计窗口"] --> B["披露易 · 主板中英文及 GEM 新上市报告"]
+    A --> C["港交所、证监会及恒生指数公司"]
+    B --> D["匹配上市日与代码，核对保荐人和上市方式"]
+    D --> E["核对招股章程、配发结果及更正公告"]
+    D --> F["编制全口径保荐榜及核心 IPO 募资榜"]
+    C --> G["核对上市申请、备案、交易行情及 HSAHP"]
+    E --> H{"股数、金额、样本与出处是否一致？"}
+    F --> H
+    G --> H
+    H -->|是| I["复核 PDF 与 Excel 并归档版本"]
+    H -->|否| J["待核字段留空，列明差异并保留初版"]
+    J --> K["查证迟发及更正公告"]
+    K --> E
+```
+
+## 数据质量检查示例
+
+| 检查项 | 2025 年第一季度样例 | 验收结果 |
+| --- | --- | --- |
+| 上市记录匹配 | 按上市日及五位股票代码比对主板中英文报告 | 17 条逐一匹配，GEM 无新增 |
+| 样本分类 | 17 条记录剔除比优集团转板后，保留 16 宗有保荐人的项目。另剔除找钢集团 De-SPAC | 核心 IPO 共 15 宗 |
+| 发行条款 | 逐笔比对发行价，并核对香港公开发售与国际发售的股数之和 | 15 宗发行价一致，股数差额均为 0 |
+| 联席保荐分摊 | 15 宗核心 IPO 对应 23 个保荐席位，另有 3 个 De-SPAC 席位 | 发行人和保荐人两端均为 17,211,884,865 港元 |
+| 外部总量对照 | [港交所一季度业绩第 7 页](https://www.hkex.com.hk/-/media/HKEX-Market/News/News-Release/2025/250430news/250430news_e.pdf#page=7)列示 IPO 募资 187 亿港元，本样例绿鞋前合计 172.12 亿港元 | 分列两种口径，差额尚未逐项归因 |
+
+**复现一次股数检查。** [蜜雪集团配发公告第 3 页](https://www1.hkexnews.hk/listedco/listconews/sehk/2025/0228/2025022801728_c.pdf#page=3)披露，香港公开发售 8,530,000 股，国际发售 8,529,900 股。两者合计 17,059,900 股，按发行价 202.50 港元计算，募资 3,454,629,750 港元。
+
+在仓库根目录运行以下命令。第二次检查故意把国际发售量增加 1 股，验证程序能否排除不匹配的候选值。
+
+```bash
+PYTHONPATH=hk-ipo-monitor/scripts python3 - <<'PY'
+from allotments import proposals
+
+def check_shares(international):
+    text = f"总发售 17,059,900 香港 8,530,000 国际 {international:,}"
+    return bool(proposals(text))
+
+assert check_shares(8_529_900)
+assert not check_shares(8_529_901)
+print("通过：公告股数相符，增加 1 股的测试样本已被排除。")
+PY
+```
+
+程序只筛选加总相符的候选值。研究人员仍须核实公告中的字段含义、发售量调整及超额配股安排。更多边界测试见[测试用例](tests/test_monitor.py)。
+
+## 研究范围
 
 | 研究主题 | 主要指标与分析方法 |
 | --- | --- |
@@ -37,25 +104,6 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 - **配合研究代理**可逐笔复核发行文件和更正公告，编制中文 PDF 月报及附原文链接和计算公式的 Excel 底稿。尚未披露或存在冲突的数据保留空值，注明缺口，并在后续版本中记录修订。
 
 [使用说明](hk-ipo-monitor/SKILL.md) · [数据口径](hk-ipo-monitor/references/method.md) · [报告结构与验收](hk-ipo-monitor/references/report.md)
-
-## 月度研究流程
-
-```mermaid
-flowchart TD
-    A[确定月末与统计窗口] --> B[下载主板中英文及 GEM 新上市报告]
-    A --> C[获取恒生 HSAHP 收盘序列]
-    B --> D[匹配上市日与代码、统一保荐人名称]
-    D --> E[核对配发公告及超额配股前发售量]
-    D --> F[筛选核心 IPO 并编制滚动保荐榜]
-    E --> G[复核招股章程、备案、申请进度、基石获配及行情]
-    F --> G
-    G --> H[复算募资总额并核对日期与来源]
-    C --> H
-    H --> I{关键证据齐备}
-    I -->|是| J[生成月报和可追溯底稿]
-    I -->|否| K[注明缺口并保留初版]
-    K --> L[下期补录与版本对照]
-```
 
 ## 快速运行
 
@@ -114,11 +162,13 @@ python3 "$D/check.py" "$OUT-verified" --strict
 
 ## 贡献和许可
 
-欢迎提交可重现的问题与不含个人数据的最小测试。调整字段映射时请附公开文件出处、日期及差异原因。测试使用合成样本。只提交源代码、测试和文档。保留原始报告、账户、数据快照、凭证和生成结果在本地。
+欢迎提交可重现的问题与不含个人数据的最小测试。调整字段映射时请附公开文件出处、日期及差异原因。测试使用合成样本。公开样例仅使用经复核的公开信息。私人月报、工作底稿、原始数据快照及账户凭证请保留在本地。
 
 [MIT 许可证](LICENSE) 适用于本项目代码与文档。第三方数据、公告和商标归各自权利人所有。项目独立维护，与交易所及指数公司无隶属关系。
 
 ## English
+
+[Download the March 2025 sample report (PDF, Chinese)](https://github.com/billyzly/hk-ipo-monitor/raw/refs/heads/main/examples/HK_IPO_Monitor_202503_Sample.pdf) · [Report and Excel previews](#公开月报样例) · [Validation example](#数据质量检查示例)
 
 ### What does it measure?
 
