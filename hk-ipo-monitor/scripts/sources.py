@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from gem_archive import ARCHIVES
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -105,11 +106,24 @@ class Collector:
         fallback = BASE + (f"GEM/tc_newlistings{year}.xlsx" if lang == "tc"
                            else f"Main/NLR{year}_{lang}.xlsx")
         url = self.links.get(key)
+        archive = ARCHIVES.get(str(year)) if lang == "tc" else None
+        if archive and not url:
+            # Keep working XLSX feeds when the discovery page itself is missing.
+            archived = str(year)+"Chi" in self.links
+            if self.offline and (self.cache/key).is_file():
+                with (self.cache/key).open("rb") as file:
+                    archived = file.read(2) != b"PK"
+            if archived:
+                self.notes.append(f"{key}: check annual statistics for a zero count")
+                return self.get(key, archive["url"])
         if not self.offline and not url:
             self.notes.append(f"{key}: using fallback URL")
         try:
             return self.get(key, url or fallback)
         except (OSError, subprocess.SubprocessError) as e:
+            if archive and not self.offline and "404" in str(e):
+                self.notes.append(f"{key}: workbook unavailable, check annual statistics")
+                return self.get(key, archive["url"])
             if self.offline or not url or url == fallback:
                 raise
             self.notes.append(f"{key} {url}: {e}, retrying fallback")

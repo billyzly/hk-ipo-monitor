@@ -20,6 +20,9 @@ def check(folder, meta=None, quiet=False):
         with (folder/name).open(encoding="utf-8-sig") as f:
             return list(csv.DictReader(f))
     meta = meta or json.loads((folder/"manifest.json").read_text(encoding="utf-8"))
+    if meta.get("sealed"):
+        for name, expected in meta["exports"].items():
+            require(Path(name).name == name and digest(folder/name) == expected, "Changed export "+name)
     rank = "rank" if "version" not in meta else "sponsor_rank_all_mandates"
     if "version" in meta:
         require(meta["status"] == outcome(meta["problems"]), "Invalid status")

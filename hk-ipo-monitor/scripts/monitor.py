@@ -21,6 +21,8 @@ from workbooks import SchemaError, carry, clean, read_board, table
 import storage
 import allotments
 import league
+import gem_archive
+import history
 
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
@@ -143,9 +145,13 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
             try:
                 path = fetch.board(y, lang)
                 info = sources[key]
-                boards[lang] = read_board(path, lang == "tc", start, end, y, info)
+                archive = gem_archive.ARCHIVES.get(str(y), {})
+                if lang == "tc" and info["url"] == archive.get("url"):
+                    boards[lang] = gem_archive.read_empty_year(path, y, info)
+                else:
+                    boards[lang] = read_board(path, lang == "tc", start, end, y, info)
                 through = info.get("data_through")
-                if not through or (y == end.year and through < str(end)):
+                if not through or (y == end.year and through < str(end) and info.get("kind") != "hkex_year_end_zero"):
                     problem("PARTIAL", key, f"confirm coverage through {end}, header as of {through}", y)
                 if not boards[lang] and lang == "Chi":
                     problem("PARTIAL", key, "confirm empty main board window", y)
@@ -209,6 +215,7 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
         problem("VALIDATION_FAILED", "boards", f"duplicate listings: {sorted(duplicates)}", end.year)
         deals = [r for r in deals if tuple(r[:2]) not in duplicates]
         seats = [r for r in seats if tuple(r[:2]) not in duplicates]
+    reused = storage.provenance(db, deals)
     evidence = []
     # Older-year gaps invalidate rolling ranks but do not prevent current-year
     # PDF diagnostics. A failed run never promotes evidence to reusable facts.
@@ -254,7 +261,7 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
     for name, rows in tables.items():
         dump(out/(name+".csv"), league.SCHEMAS[name], rows)
     state = outcome(problems)
-    meta = dict(version="2.1", league=coverage, sponsor_blocked=sponsor_blocked,
+    meta = dict(version="2.2", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
                 extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
@@ -285,7 +292,7 @@ def main(argv=None):
 
     parser = Parser(description=__doc__)
     parser.add_argument("action", nargs="?", default="update",
-                        choices=["init","update","backfill","import-excel","import-csv","restore"])
+                        choices=["init","update","backfill","import-excel","import-csv","amend-csv","restore","pit","diff","snapshots"])
     parser.add_argument("--month", type=parse_month)
     parser.add_argument("--from", dest="begin", type=parse_month)
     parser.add_argument("--to", type=parse_month)
@@ -296,6 +303,8 @@ def main(argv=None):
     parser.add_argument("--prior", type=Path, help="Optional reviewed XLSX or CSV")
     parser.add_argument("--file", type=Path)
     parser.add_argument("--run-id")
+    parser.add_argument("--base-run")
+    parser.add_argument("--known-at", help="Observation cutoff with explicit time zone (pit only)")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--month-end-only", action="store_true")
     parser.add_argument("--max-bytes", type=int, default=LIMIT)
@@ -304,6 +313,34 @@ def main(argv=None):
     parser.add_argument("--fetch-pdfs", action="store_true", help="Allow live PDF lookup with cached board reports")
     parser.add_argument("--ocr", default="auto", help="auto, off or Tesseract language codes")
     args = parser.parse_args(argv)
+    if args.known_at and args.action != "pit":
+        parser.error("use pit for a knowledge cutoff")
+    if args.action in ("pit","diff","snapshots"):
+        if any((args.prior,args.cache,args.offline,args.month,args.month_end_only,args.allotments,
+                args.begin,args.to,args.file,args.fetch_pdfs,args.documents)):
+            parser.error("historical queries cannot collect or import inputs")
+        if not args.db.is_file():
+            parser.error("history database does not exist")
+        if args.action != "pit" and args.as_of:
+            parser.error("--as-of requires pit or update")
+        if args.action != "diff" and args.base_run:
+            parser.error("--base-run requires diff")
+        with closing(storage.readonly(args.db)) as db:
+            if args.action == "snapshots":
+                for row in db.execute("""SELECT s.as_of,revision,available_at,status,run_id
+                                     FROM snapshots s JOIN runs r ON r.id=s.run_id
+                                     ORDER BY s.as_of,revision"""):
+                    print(*row)
+                return 0
+            if not args.out:
+                parser.error("choose --out for a historical query")
+            if args.action == "pit":
+                if not args.as_of or not args.known_at:
+                    parser.error("pit requires --as-of and --known-at")
+                return history.export(db,args.as_of,args.known_at,args.out,args.run_id)
+            if not args.base_run or not args.run_id:
+                parser.error("diff requires --base-run and --run-id")
+            return history.diff(db,args.base_run,args.run_id,args.out)
     offers = None
     if args.allotments:
         docs = args.documents or (args.cache if args.offline and not args.fetch_pdfs else None)
@@ -317,7 +354,11 @@ def main(argv=None):
         return 0
     if args.action not in ("update", "backfill"):
         with closing(storage.connect(args.db)) as db:
-            if args.action.startswith("import-"):
+            if args.action == "amend-csv":
+                if not args.file or args.file.suffix.lower() != ".csv":
+                    parser.error("amend-csv requires --file with a reviewed CSV")
+                print(storage.amend(db, args.file), "corrections appended")
+            elif args.action.startswith("import-"):
                 expected = ".xlsx" if args.action=="import-excel" else ".csv"
                 if not args.file or args.file.suffix.lower() != expected:
                     parser.error(f"--file must be {expected}")

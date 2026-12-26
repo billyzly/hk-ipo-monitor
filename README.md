@@ -10,7 +10,7 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-**v2.1 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，保存 SQLite 快照。行业分类、发行市值、排队、备案、基石、认购倍数及上市后表现仍需代理或人工补齐。[查阅验证结果和限制](hk-ipo-monitor/references/validation-v2.1.md)
+**v2.2 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。行业分类、发行市值、排队、备案、基石、认购倍数及上市后表现仍需代理或人工补齐。[配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
 
 ## 公开月报样例
 
@@ -114,7 +114,7 @@ PY
 
 ## 快速运行
 
-v2.1 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
+v2.2 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
 python3 -m unittest discover -s tests -b
@@ -144,6 +144,7 @@ python3 -m hkipo update --month "$M" --out "$OUT"
 | sponsors.csv / sponsor_rank_all_mandates.csv | 保荐人明细和全口径席位榜，后者替代 rank.csv |
 | hsahp.csv | 指数日收盘序列 |
 | review.csv | 尚缺发售股数的记录，供复核后导入 |
+| changes.json / changes.md | 逐项变动、基准运行编号及同名来源的内容变化 |
 | raw/ | 本次运行原件和哈希清单 |
 
 `stats` 中的 `core` 为已发现的核心项目数。目标年度覆盖不足时，`hkd` 留空，`verified_subtotal_hkd` 仅合计已有审核依据的项目。GEM 表头日期可能停留在最后一宗交易日。日期早于观察日会触发复核，不能据此断言漏报或将空白期计为零。历史窗口的缺口单列，检查滚动排名时须查看 `unconfirmed_years` 和 `sources`。
@@ -175,7 +176,7 @@ python3 -m hkipo update --month "$M" --offline --cache "$OUT/raw" --out "$OUT-re
 python3 "$D/check.py" "$OUT-reviewed"
 ```
 
-已有核准 Excel 可改用 `python3 -m hkipo import-excel --file verified.xlsx`，或在采集时加 `--prior verified.xlsx`。按表头识别上市日、代码、发行价、发售单位数和公告链接，兼容同页多表及旧版 W、AK、K 列布局。导入只信任使用者已复核的输入，程序检查链接和匹配键，不能替代公告原文审核。重复导入相同数量会复用，数量冲突时整批回滚。当前版本没有更正写入命令，如须修正，用新的数据库导入完整已订正记录，保留旧库备查。
+已有核准 Excel 可改用 `python3 -m hkipo import-excel --file verified.xlsx`，或在采集时加 `--prior verified.xlsx`。按表头识别上市日、代码、发行价、发售单位数和公告链接，兼容同页多表及旧版 W、AK、K 列布局。导入只信任使用者已复核的输入，程序检查链接和匹配键，不能替代公告原文审核。重复导入相同数量会复用，数量冲突时整批回滚。如须更正已有股数，用已核 CSV 增加 previous_units 和 reason 两列，填写旧股数和原因。运行 `python3 -m hkipo amend-csv --file corrected.csv` 追加更正，再重新采集。仅适用于上市日、代码、价格不变的股数更正。同批有旧值不符、重复行、未审核行或无实际更改时整批回滚。
 
 ### 跨月回填与快照
 
@@ -184,7 +185,21 @@ python3 -m hkipo backfill --from 2026-10 --to 2026-11 --out runs/replay
 python3 -m hkipo restore --run-id RUN_ID --out runs/restored
 ```
 
-将 RUN_ID 换成 manifest 中的 run_id。回填时同一批次的每个文件只下载一次，按月保留明细及状态，遇 3–5 停止。独立更新会重新获取年表以发现修订，数据库按 SHA-256 去重原件。restore 恢复该批次的源文件，离线重算仍使用所选数据库的审核结果。新快照回读校验哈希，旧缓存无清单时按当前字节建立记录。数据库保存下载时间和源表截至日，未知的官方发布时间留空。版本标识为内容摘要。使用当下的年表回填可能包含后续修订，严格 PIT 查询和自动差异报告尚未提供。
+将 RUN_ID 换成 manifest 中的 run_id。回填时同一批次的每个文件只下载一次，按月保留明细及状态，遇 3–5 停止。独立更新会重新获取年表以发现修订，数据库按 SHA-256 去重原件。restore 恢复该批次的源文件，离线重算仍使用所选数据库的审核结果。新快照回读校验哈希，旧缓存无清单时按当前字节建立记录。数据库保存下载时间和源表截至日，未知的官方发布时间留空。版本标识为内容摘要。使用当下的年表回填可能包含后续修订。
+
+### 按信息截止时间查询
+
+`update` 和 `backfill` 会冻结退出码 0、2 的结果。按统计日编号，保存原件、明细、排名、配发证据和差异报告。3–5 的失败批次只留诊断记录。查询以本地冻结时间为准，不能通过今天回填的数据还原多年前的披露情况。
+
+```bash
+python3 -m hkipo snapshots
+python3 -m hkipo pit --as-of 2026-11-30 --known-at 2026-12-01T09:00:00+08:00 --out runs/nov-as-known
+python3 -m hkipo diff --base-run OLD_ID --run-id NEW_ID --out runs/comparison
+```
+
+`snapshots` 依次列出统计日、版号、冻结时间、状态、运行编号。示例要求截至 12 月 1 日上午 9 点已冻结 11 月末的版本，缺少时返回 4。可加 `--run-id` 固定合格版本。截止时刻必须带时区。查询和比较使用只读连接，保留原始状态码。升级后首次采集自动添加数据表，v2.0 和 v2.1 的历史运行仍可用 restore 恢复原件，不追记为当时已冻结的版本。
+
+程序优先与同一统计日上一版比较，否则选择较早统计日中最近的一版。首次只建基准。差异包括新增、补录、撤销待核、来源覆盖待核、窗口移出、量价与机构变动及同日指数修订。显示原值、新值与同名文件的哈希变化。查看 [v2.2 验收和口径](hk-ipo-monitor/references/validation-v2.2.md)。
 
 ## 在代理中使用
 
@@ -237,6 +252,8 @@ Run from the repository root with Python 3.10+ and curl. Allotment verification 
 2. **Review.** Add `--allotments month` or `--allotments ytd` to check missing terms. Check unresolved items and amendments against filings. Import reviewed rows via `import-csv --file reviewed.csv` or `import-excel --file verified.xlsx`. Run update again with the same database and a fresh output folder.
 3. **Reconcile.** Both collection and validation return 2 for incomplete evidence, 3 for missing essential sources, 4 for validation errors and 5 for changed schemas. Only 0 signifies completion for the collection scope. Historical backfills may include revisions.
 4. **Report.** Install the complete [skill directory](hk-ipo-monitor) in a compatible client. Ask the agent to verify the target month, reconcile the sponsor tables and deliver a PDF and a workbook with links. If evidence is incomplete, label the results provisional and list the gaps.
+
+Use `snapshots` to list frozen runs. Query `pit --as-of YYYY-MM-DD --known-at TIMESTAMP --out DIR` with a timezone-aware cutoff. Only versions actually captured by then qualify. Backfilling today does not establish historical availability. See changes.md and changes.json for differences.
 
 ### Sources and scheduling
 
