@@ -1,0 +1,4 @@
+interface:
+  display_name: "HK IPO Monitor"
+  short_description: "核对港股发行与保荐人数据，生成可追溯的月度报告和 Excel 底稿"
+  default_prompt: "使用 $hk-ipo-monitor 更新最近一个月的香港 IPO 月报，核对官方文件并交付 PDF 和 Excel。"
