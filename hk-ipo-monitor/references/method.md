@@ -4,7 +4,7 @@
 
 | 事项 | 核对入口 | 需要的证据 |
 | --- | --- | --- |
-| 主板及 GEM | [主板](https://www2.hkexnews.hk/New-Listings/New-Listing-Information/Main-Board?sc_lang=zh-hk) · [GEM](https://www2.hkexnews.hk/New-Listings/New-Listing-Information/GEM?sc_lang=zh-hk) | 逐年下载《新上市报告》。主板中英文按上市日与五位代码匹配，保荐人在 F 列。GEM 中文表列 T。核对列标题和截至日期 |
+| 主板及 GEM | [主板](https://www2.hkexnews.hk/New-Listings/New-Listing-Information/Main-Board?sc_lang=zh-hk) · [GEM](https://www2.hkexnews.hk/New-Listings/New-Listing-Information/GEM?sc_lang=zh-hk) | 逐年下载《新上市报告》。主板中英文按上市日与五位代码匹配，按表头定位保荐人。GEM 合并双行表头。核对列标题和截至日期 |
 | 发售、定价、股份、顾问、基石 | [披露易标题搜索](https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh) | 按代码查招股章程、最终发售价及配发结果、更正公告、上市文件、稳定价格及超额配股权公告 |
 | 申请与批核 | [港交所市场通讯](https://www.hkex.com.hk/News/Market-Communications?sc_lang=zh-HK) · [披露易](https://www2.hkexnews.hk/) | 月末上市申请处理进度、申请版本、聆讯后资料集。索引为 www1.hkexnews.hk/ncms/json/eds/app_YYYY_sehk_c.json 和 app_YYYY_gem_c.json |
 | 境外上市备案 | [中国证监会](https://www.csrc.gov.cn/) | 备案通知书及补充材料要求，记录签发与公开日期。区分备案、申请和挂牌 |

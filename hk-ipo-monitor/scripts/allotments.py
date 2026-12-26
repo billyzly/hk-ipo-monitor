@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 from monitor import dump
+from sources import download, LIMIT
 
 HOST = "https://www1.hkexnews.hk"
 
@@ -24,15 +25,12 @@ def proposals(text):
     return sorted(found)
 
 
-def fetch(path,url):
-    if not path.is_file():
-        tmp=path.with_suffix(".partial")
-        subprocess.run(["curl","-fsSL","--proto","=https","--retry","2","--max-time","65",
-                        "--max-filesize","25000000",url,"-o",str(tmp)],check=True)
-        tmp.replace(path)
+def run(folder,history=False,limit=LIMIT):
+    def fetch(path, url):
+        if not path.is_file():
+            download(url, path, limit)
 
-
-def run(folder,history=False):
+    failures = []
     end=date.fromisoformat(json.loads((folder/"manifest.json").read_text(encoding="utf-8"))["as_of"])
     start=date(end.year,1,1) if history else end.replace(day=1)
     raw=folder/"allotments"
@@ -84,8 +82,10 @@ def run(folder,history=False):
                     fetch(pdf,link)
                     text=subprocess.check_output(["pdftotext","-layout","-l","12",str(pdf),"-"],timeout=30)
                     options=proposals(text.decode("utf-8","replace"))
-                except (OSError,subprocess.SubprocessError):
-                    options=[]
+                except (OSError,subprocess.SubprocessError) as exc:
+                    failures.append({"code":code, "url":link, "error":str(exc)})
+                    results.append([str(day),code,link,None,None,None,None,"FAILED"])
+                    continue
                 for pg,total,hk,intl,excerpt in options:
                     results.append([str(day),code,link+"#page="+str(pg),total,hk,intl,excerpt,"review"])
                 if not options:
@@ -93,12 +93,25 @@ def run(folder,history=False):
             if len(results)==before:
                 results.append([str(day),code,url,None,None,None,None,"search by code"])
     dump(folder/"candidates.csv",["date","code","url","units","hk","international","context","status"],results)
+    (folder/"allotment_errors.json").write_text(json.dumps(failures, ensure_ascii=False, indent=2),
+                                               encoding="utf-8")
     print(len(targets),"offers,",len(results),"evidence rows")
+    return 3 if failures else (2 if targets else 0)
 
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("folder",type=Path)
     p.add_argument("--ytd",action="store_true")
+    p.add_argument("--max-bytes",type=int,default=LIMIT)
     a=p.parse_args()
-    run(a.folder,a.ytd)
+    if a.max_bytes <= 0:
+        p.error("Choose a positive download limit")
+    try:
+        raise SystemExit(run(a.folder,a.ytd,a.max_bytes))
+    except (OSError,subprocess.SubprocessError) as e:
+        print("Source failed:",e)
+        raise SystemExit(3)
+    except (KeyError,ValueError,TypeError) as e:
+        print("Invalid allotment data:",e)
+        raise SystemExit(4)

@@ -15,3 +15,8 @@ cache/
 
 # Allow only this reviewed public report.
 !examples/HK_IPO_Monitor_202503_Sample.pdf
+
+.hkipo/
+*.sqlite*
+*.db
+allotments/

@@ -1,22 +1,27 @@
 """Prepare public-source evidence for an HK IPO Monitor issue. Python 3.10+."""
 import argparse
 import csv
-import hashlib
 import json
 import re
 import subprocess
-import unicodedata
 import zipfile
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-BASE = "https://www2.hkexnews.hk/-/media/HKEXnews/Homepage/New-Listings/New-Listing-Information/New-Listing-Report/"
+from contextlib import closing
+from uuid import uuid4
+
+from check import check
+from sources import Collector, LIMIT
+from status import CODES, outcome
+from workbooks import SchemaError, carry, clean, read_board, table
+import storage
+
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
-JOYSON = "https://www1.hkexnews.hk/listedco/listconews/sehk/2025/1028/2025102800058_c.pdf#page=130"
 TZ = timezone(timedelta(hours=8))
 ALIASES = json.loads((Path(__file__).resolve().parents[1]/"references/aliases.json").read_text(encoding="utf-8"))
 
@@ -28,48 +33,6 @@ def month(d, shift=0):
 
 def last(d):
     return month(d, 1) - timedelta(days=1)
-
-
-def excel_date(s):
-    return date(1899, 12, 30) + timedelta(days=int(float(s)))
-
-
-def clean(s):
-    return " ".join(unicodedata.normalize("NFKC", s).split())
-
-
-def table(path, sheet=1):
-    """Read cached cell values without executing macros, formulas or links."""
-    with zipfile.ZipFile(path) as z:
-        if sum(f.file_size for f in z.infolist()) > 128_000_000:
-            raise ValueError("Oversized workbook")
-        def xml(name):
-            return ET.fromstring(z.read("xl/" + name + ".xml"))
-        strings = (["".join(v.itertext()) for v in xml("sharedStrings")]
-                   if "xl/sharedStrings.xml" in z.namelist() else [])
-        for row in xml(f"worksheets/sheet{sheet}").findall(".//{*}row"):
-            cells = {}
-            for c in row.findall("{*}c"):
-                v = c.findtext("{*}v")
-                if c.get("t") == "inlineStr":
-                    v = "".join(c.find("{*}is").itertext())
-                if v is not None:
-                    cells[c.get("r").rstrip("0123456789")] = strings[int(v)] if c.get("t") == "s" else v
-            yield int(row.get("r")), cells
-
-
-def read_board(path, gem, start, end):
-    result = {}
-    for i, r in table(path):
-        if not r.get("B", "").strip().isdigit():
-            continue
-        day = excel_date(r["A" if gem else "E"])
-        if start <= day <= end:
-            key = (day, r["B"].strip().zfill(5))
-            if key in result:
-                raise ValueError(f"Duplicate {key}")
-            result[key] = (i, r)
-    return result
 
 
 def classify(name, issue, s, gem=False):
@@ -114,20 +77,6 @@ def prices(payload, end):
     return out, [[str(d), pts[d]] for d in sorted(pts) if d >= year]
 
 
-def get(cache, key, url, offline, sources):
-    p = cache/key
-    if not offline:
-        tmp = p.with_suffix(".partial")
-        subprocess.run(["curl", "-fsSL", "--proto", "=https", "--compressed", "--retry", "2",
-                        "--max-time", "50", "--max-filesize", "16000000", url, "-o", str(tmp)], check=True)
-        if not (zipfile.is_zipfile(tmp) if key != "hsahp" else json.loads(tmp.read_bytes()).get("data")):
-            raise ValueError("Invalid response for " + key)
-        tmp.replace(p)
-    sources[key] = dict(url=url, sha256=hashlib.sha256(p.read_bytes()).hexdigest(),
-                        file_time=datetime.fromtimestamp(p.stat().st_mtime, TZ).isoformat())
-    return p
-
-
 def dump(path, header, rows):
     def safe(x):
         return "'" + x if isinstance(x, str) and x.lstrip().startswith(("=", "+", "-", "@")) else x
@@ -137,153 +86,249 @@ def dump(path, header, rows):
         w.writerows([safe(x) for x in row] for row in rows)
 
 
-def carry(path):
-    """Reuse only source-linked offer units for exact matches in known layouts."""
-    verified = {}
-    if not path:
-        return verified
-    for sheet in (2, 9):
-        data = list(table(path, sheet))
-        if sheet == 2 and any(r.get("G") == "发售单位数" and r.get("W") == "配发原表" for _, r in data):
-            cols = ("D", "B", "F", "G", "W")
-        elif sheet == 2 and any(r.get("G") == "发售股数" and r.get("AK") == "配发结果" for _, r in data):
-            cols = ("D", "B", "F", "G", "AK")
-        elif sheet == 9 and any(r.get("G") in {"绿鞋前股数", "发售股数"} and "配发" in r.get("K", "") for _, r in data):
-            cols = ("B", "C", "F", "G", "K")
-        else:
-            raise ValueError(f"Check sheet {sheet} layout")
-        with zipfile.ZipFile(path) as z:
-            rels = ET.fromstring(z.read(f"xl/worksheets/_rels/sheet{sheet}.xml.rels"))
-            targets = {t.get("Id"):t.get("Target") for t in rels}
-            t = ET.fromstring(z.read(f"xl/worksheets/sheet{sheet}.xml"))
-            links = {x.get("ref"):targets.get(x.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"),"")
-                     for x in t.findall(".//{*}hyperlink")}
-        for i,r in data:
-            d,code,px,n,ref = (r.get(c,"") for c in cols)
-            url = links.get(cols[-1]+str(i),"")
-            if code.isdigit() and d.isdigit() and n.isdigit() and int(n)>0 and re.match(r"https://(?:www[12]?\.)?hkexnews\.hk/",url):
-                key = (excel_date(d),code.zfill(5),Decimal(px).quantize(Decimal("0.000001")))
-                if key in verified and verified[key][0] != int(n):
-                    raise ValueError(f"Conflicting units {code}")
-                verified[key] = (int(n),url)
-    return verified
+CORRECTIONS = json.loads((Path(__file__).resolve().parents[1]/"references/corrections.json").read_text())
+PARSE_ERRORS = (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError,
+                DecimalException, zipfile.BadZipFile, ET.ParseError)
 
 
-def run(end, cache, out, offline=False, prior=None):
-    cache.mkdir(parents=True, exist_ok=True)
+def sponsor_names(raw, english, day, code):
+    names = [s.strip() for s in raw.replace("有限公司 海通", "有限公司/海通").split("/") if s.strip()]
+    evidence = ""
+    for rule in CORRECTIONS:
+        if (str(day), code) != (rule["date"], rule["code"]):
+            continue
+        marker = rule["requires_english"]
+        if marker in english and marker not in raw and ALIASES.get(rule["add"]) not in {ALIASES.get(n, n) for n in names}:
+            names.append(rule["add"])
+            evidence = rule["source"]
+    return names, evidence
+
+
+def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None):
     out.mkdir(parents=True, exist_ok=True)
-    sources, issues, seats, deals = {}, [], [], []
-    start = month(end,-23)
-    ytd = date(end.year,1,1)
-    if end > datetime.now(TZ).date():
-        issues.append("Month is still open. Do not label this snapshot final.")
-    units = carry(prior)
-    def load(key, url):
-        return get(cache,key,url,offline,sources)
-    for y in range(start.year,end.year+1):
+    if (out/"manifest.json").exists() or (out/"raw").exists():
+        raise ValueError("choose a new output directory")
+    with closing(storage.connect(db_path or out/".hkipo"/"monitor.sqlite3")) as db:
+        return collect(end, cache, out, offline, prior, db, limit, batch)
+
+
+def collect(end, cache, out, offline, prior, db, limit, batch):
+    start, ytd = month(end, -23), date(end.year, 1, 1)
+    problems, seats, deals, excluded = [], [], [], []
+    blocked = set()
+
+    def problem(status, source, message, year=None):
+        problems.append(dict(status=status, source=source, message=str(message)))
+        if year is not None:
+            blocked.add(year)
+
+    if end != last(end) or end > datetime.now(TZ).date():
+        problem("PARTIAL", "calendar", "Month still open")
+    if prior:
+        try:
+            storage.import_terms(db, prior)
+        except PARSE_ERRORS + (OSError,) as e:
+            problem("VALIDATION_FAILED", "prior", e, end.year)
+    units = storage.terms(db)
+    fetch = Collector(out, cache, offline, limit, batch)
+    sources = fetch.sources
+    for y in range(start.year, end.year + 1):
         boards = {}
-        for lng in ("Chi","Eng","tc"):
-            key = str(y)+lng
-            stub = f"GEM/tc_newlistings{y}.xlsx" if lng=="tc" else f"Main/NLR{y}_{lng}.xlsx"
+        for lang in ("Chi", "Eng", "tc"):
+            key = str(y) + lang
             try:
-                path = load(key,BASE+stub)
-                boards[lng] = read_board(path,lng=="tc",start,end)
-                if not boards[lng] and lng=="Chi":
-                    issues.append(f"{key}: no main-board records, confirm coverage")
-            except (OSError, subprocess.CalledProcessError, ValueError, KeyError, zipfile.BadZipFile,ET.ParseError) as e:
-                issues.append(f"{key}: {e}")
-                boards[lng] = {}
-        if set(boards["Chi"]) != set(boards["Eng"]):
-            issues.append(f"{y}: reconcile main board language versions by date and code")
-        for lng in ("Chi","tc"):
-            gem = lng=="tc"
-            for key,(i,r) in boards[lng].items():
-                day,code = key
-                name = clean(r["C"])
-                raw = clean(r["T" if gem else "F"])
-                typ = classify(name,clean(r.get("R" if gem else "I","")),raw,gem)
-                loc = sources[str(y)+lng]["url"]
-                if typ=="transfer" and raw=="不適用":
+                path = fetch.board(y, lang)
+                info = sources[key]
+                boards[lang] = read_board(path, lang == "tc", start, end, y, info)
+                through = info.get("data_through")
+                if not through or (y == end.year and through < str(end)):
+                    problem("PARTIAL", key, f"confirm coverage through {end}, header as of {through}", y)
+                if not boards[lang] and lang == "Chi":
+                    problem("PARTIAL", key, "confirm empty main board window", y)
+            except (OSError, subprocess.SubprocessError) as e:
+                problem("SOURCE_FAILED", key, e, y)
+            except SchemaError as e:
+                problem("SCHEMA_CHANGED", key, e, y)
+            except PARSE_ERRORS as e:
+                problem("VALIDATION_FAILED", key, e, y)
+        if "Chi" in boards and "Eng" in boards and boards["Chi"].keys() != boards["Eng"].keys():
+            problem("VALIDATION_FAILED", str(y), "main board language keys differ", y)
+        for lang in ("Chi", "tc"):
+            gem = lang == "tc"
+            key = str(y) + lang
+            for (day, code), (i, row) in boards.get(lang, {}).items():
+                ref = f"{day} {code}"
+                raw, name = row["sponsor"], row["name"]
+                typ = classify(name, row["method" if gem else "amount"], raw, gem)
+                if typ == "transfer" and raw == "不適用":
+                    excluded.append([str(day), code, "transfer without sponsor"])
                     continue
-                if typ in ("review","transfer") or raw in ("","不適用"):
-                    issues.append(f"{key}: confirm method and sponsors")
+                if typ in ("review", "transfer") or raw in ("", "不適用"):
+                    problem("PARTIAL", ref, "confirm listing method or sponsor", y)
+                    excluded.append([str(day), code, "review required"])
                     continue
-                names = [s.strip() for s in raw.replace("有限公司 海通","有限公司/海通").split("/")]
-                en_row,eng = (None,{}) if gem else boards["Eng"].get(key,(None,{}))
-                english = clean(eng.get("F",""))
-                if (str(day),code)==("2025-11-06","00699") and "UBS" not in raw and "UBS" in english:
-                    names.append("UBS Securities Hong Kong Limited")
-                if not gem and len(names) != len(english.split("/")):
-                    issues.append(f"{key}: sponsor count disagreement")
-                labels = []
-                for n in names:
-                    label = ALIASES.get(n,n)
-                    if n not in ALIASES:
-                        issues.append(f"{key}: check new sponsor {n}")
+                en_i, en = (None, {}) if gem else boards.get("Eng", {}).get((day, code), (None, {}))
+                english = en.get("sponsor", "")
+                names, extra = sponsor_names(raw, english, day, code)
+                if en and len(names) != len(english.split("/")):
+                    problem("PARTIAL", ref, "sponsor count disagreement")
+                if not names:
+                    problem("VALIDATION_FAILED", ref, "no sponsor", y)
+                    continue
+                px, n, url = None, None, ""
+                if typ == "ipo":
+                    try:
+                        px = Decimal(row["price"]).quantize(Decimal("0.000001"))
+                        if not px.is_finite() or px <= 0 or (en and px != Decimal(en["price"]).quantize(Decimal("0.000001"))):
+                            raise ValueError("invalid or inconsistent price")
+                    except (DecimalException, ValueError) as e:
+                        problem("VALIDATION_FAILED", ref, f"price: {e}", y)
+                        px = None
+                    n, url = units.get((day, code, px), (None, ""))
+                    if not n and day >= ytd:
+                        problem("PARTIAL", ref, "verify offer units before greenshoe")
+                loc = sources[key]["url"]
+                labels = set()
+                for filed in names:
+                    label = ALIASES.get(filed, filed)
+                    if filed not in ALIASES:
+                        problem("PARTIAL", ref, f"check new sponsor {filed}")
                     if label in labels:
-                        issues.append(f"{key}: duplicate sponsor {label}")
+                        problem("PARTIAL", ref, f"duplicate sponsor {label}")
                         continue
-                    labels.append(label)
-                    seats.append([str(day),code,label,n,typ,loc,("T" if gem else "F")+str(i),
-                                  sources.get(str(y)+"Eng",{}).get("url","") if not gem else "",
-                                  "F"+str(en_row) if en_row else "",english,
-                                  JOYSON if key==(date(2025,11,6),"00699") else ""])
-                px = Decimal(r["F" if gem else "J"]).quantize(Decimal("0.000001")) if typ=="ipo" else None
-                n,url = units.get((day,code,px),(None,""))
-                if typ=="ipo" and not n:
-                    issues.append(f"{day} {code}: verify allotment shares before greenshoe")
-                deals.append([str(day),code,name,"GEM" if gem else "Main",typ,px,n,
-                              px*n if n else None,url,loc,i,clean(r.get("V" if gem else "G",""))])
-    if len({(r[0],r[1]) for r in deals}) != len(deals):
-        raise ValueError("Non-unique listing")
-    ah,series = None,[]
+                    labels.add(label)
+                    seats.append([str(day), code, label, filed, typ, loc, sources[key]["columns"]["sponsor"]+str(i),
+                                  sources[str(y)+"Eng"]["url"] if en else "",
+                                  sources[str(y)+"Eng"]["columns"]["sponsor"]+str(en_i) if en else "", english, extra])
+                deals.append([str(day), code, name, "GEM" if gem else "Main", typ, px, n,
+                              px*n if n else None, url, loc, i, row.get("accountant", "")])
+    duplicates = {k for k, count in Counter(tuple(r[:2]) for r in deals).items() if count > 1}
+    if duplicates:
+        problem("VALIDATION_FAILED", "boards", f"duplicate listings: {sorted(duplicates)}", end.year)
+        deals = [r for r in deals if tuple(r[:2]) not in duplicates]
+        seats = [r for r in seats if tuple(r[:2]) not in duplicates]
+    ah, series = None, []
     try:
-        ah,series = prices(json.loads(load("hsahp",HSI).read_bytes()),end)
-        if (end-date.fromisoformat(ah["as_of"])).days>4:
-            issues.append("HSAHP: check last session")
-    except (OSError,subprocess.CalledProcessError,KeyError,ValueError,IndexError) as e:
-        issues.append(f"HSAHP: {e}")
-    spans = [str(start),str(month(end,-11)),str(ytd)]
-    counts = [Counter(s[2] for s in seats if s[0]>=d) for d in spans]
-    ranked = sorted(counts[0],key=lambda k:(-counts[0][k],-counts[1][k],-counts[2][k],k))
-    if not any(r[0]>=str(month(end)) for r in deals):
-        issues.append("No new listings in this month. Confirm publication coverage before reporting zero.")
-    if not ranked:
-        issues.append("No verified sponsor records")
-    ranking = [[1+sum(n>counts[0][k] for n in counts[0].values()),k,*[c[k] for c in counts]] for k in ranked]
-    dump(out/"rank.csv",["rank","sponsor","m24","m12","ytd"],ranking)
-    dump(out/"sponsors.csv",["date","code","sponsor","filed_name","type","cn_url","cn_cell","en_url","en_cell","english_list","extra"],sorted(seats))
-    dump(out/"listings.csv",["date","code","issuer","board","type","price","units","hkd","allotment_url","source","row","accountant"],sorted(deals))
-    dump(out/"hsahp.csv",["date","close"],series)
+        ah, series = prices(json.loads(fetch.get("hsahp", HSI).read_bytes()), end)
+        if (end-date.fromisoformat(ah["as_of"])).days > 4:
+            problem("PARTIAL", "hsahp", "confirm last session")
+    except (OSError, subprocess.SubprocessError) + PARSE_ERRORS as e:
+        problem("PARTIAL", "hsahp", e)
+    spans = [str(start), str(month(end, -11)), str(ytd)]
+    counts = [Counter(s[2] for s in seats if s[0] >= d) for d in spans]
+    ranked = sorted(counts[0], key=lambda k: (-counts[0][k], -counts[1][k], -counts[2][k], k))
+    if not any(r[0] >= str(month(end)) for r in deals):
+        problem("PARTIAL", "listings", "confirm no new listings this month")
+    ranking = [[1+sum(n > counts[0][k] for n in counts[0].values()), k, *[c[k] for c in counts]] for k in ranked]
+    dump(out/"sponsor_rank_all_mandates.csv", ["rank","sponsor","m24","m12","ytd"], ranking)
+    dump(out/"sponsors.csv", ["date","code","sponsor","filed_name","type","cn_url","cn_cell","en_url","en_cell","english_list","extra"], sorted(seats))
+    dump(out/"listings.csv", ["date","code","issuer","board","type","price","units","hkd","allotment_url","source","row","accountant"], sorted(deals))
+    dump(out/"excluded.csv", ["date","code","reason"], excluded)
+    dump(out/"hsahp.csv", ["date","close"], series)
+    dump(out/"review.csv", ["date","code","price","units","allotment_url","status"],
+         [[r[0],r[1],r[5],None,None,"REVIEW_REQUIRED"] for r in sorted(deals) if r[4]=="ipo" and not r[6]])
     stats = {}
-    incomplete = any("Chi:" in s or "tc:" in s or "confirm method" in s or
-                     "reconcile main board" in s for s in issues)
-    for label,begin in (("month",month(end)),("ytd",ytd)):
-        v = [r for r in deals if r[0]>=str(begin) and r[4]=="ipo"]
-        stats[label] = dict(core=len(v), missing=sum(not x[6] for x in v),
-                            hkd=str(sum(x[7] for x in v)) if not incomplete and v and all(x[6] for x in v) else None)
-    manifest = dict(as_of=str(end),run_at=datetime.now(TZ).isoformat(),status="NEEDS_REVIEW",
-                    periods=spans,companies=[sum(x[0]>=d for x in deals) for d in spans],
-                    seats=[sum(c.values()) for c in counts],stats=stats,hsahp=ah,
-                    issues=issues,sources=sources)
-    (out/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
-    print(end,stats,manifest["seats"],len(issues),"items to check")
-    return manifest
+    for label, begin in (("month", month(end)), ("ytd", ytd)):
+        v = [r for r in deals if r[0] >= str(begin) and r[4] == "ipo"]
+        complete = end.year not in blocked and bool(v) and all(r[6] for r in v)
+        stats[label] = dict(core=len(v), missing=sum(not r[6] for r in v),
+                            verified_subtotal_hkd=str(sum(r[7] for r in v if r[6])) if any(r[6] for r in v) else None,
+                            hkd=str(sum(r[7] for r in v)) if complete else None)
+    state = outcome(problems)
+    meta = dict(version="2.0", run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
+                status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
+                companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
+                issues=[p["source"]+": "+p["message"] for p in problems], problems=problems,
+                sources=sources, notes=fetch.notes, unconfirmed_years=sorted(blocked))
+    if meta["exit_code"] < 3:
+        try:
+            check(out, meta, quiet=True)
+        except PARSE_ERRORS + (OSError, csv.Error) as e:
+            problem("VALIDATION_FAILED", "outputs", e)
+            meta.update(status="VALIDATION_FAILED", exit_code=4)
+            meta["issues"].append(f"outputs: {e}")
+    storage.save(db, meta, fetch.raw, deals, seats, series)
+    for path, data in [(fetch.raw/"index.json", sources), (out/"manifest.json", meta)]:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(end, meta["status"], "run", meta["run_id"], "items to check:", len(problems))
+    return meta
 
 
-if __name__=="__main__":
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--month",help="YYYY-MM in UTC+8")
-    p.add_argument("--out",type=Path,required=True,help="New directory per snapshot")
-    p.add_argument("--cache",type=Path)
-    p.add_argument("--prior",type=Path)
-    p.add_argument("--offline",action="store_true")
-    p.add_argument("--month-end-only",action="store_true")
-    args=p.parse_args()
-    today=datetime.now(TZ).date()
-    if args.month_end_only and today!=last(today):
-        raise SystemExit(0)
-    cutoff=last(date.fromisoformat(args.month+"-01") if args.month else today)
-    if args.out.exists() and any(args.out.iterdir()):
-        p.error("Choose an empty output directory")
-    run(cutoff,args.cache or args.out/"raw",args.out,args.offline,args.prior)
+def parse_month(text):
+    return datetime.strptime(text, "%Y-%m").date()
+
+
+def main(argv=None):
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            self.exit(1, f"Invalid arguments: {message}\n")
+
+    parser = Parser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="update",
+                        choices=["init","update","backfill","import-excel","import-csv","restore"])
+    parser.add_argument("--month", type=parse_month)
+    parser.add_argument("--from", dest="begin", type=parse_month)
+    parser.add_argument("--to", type=parse_month)
+    parser.add_argument("--as-of", type=date.fromisoformat)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--cache", type=Path, help="Input snapshot for --offline")
+    parser.add_argument("--db", type=Path, default=Path(".hkipo/monitor.sqlite3"))
+    parser.add_argument("--prior", type=Path, help="Optional reviewed XLSX or CSV")
+    parser.add_argument("--file", type=Path)
+    parser.add_argument("--run-id")
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--month-end-only", action="store_true")
+    parser.add_argument("--max-bytes", type=int, default=LIMIT)
+    args = parser.parse_args(argv)
+    today = datetime.now(TZ).date()
+    if args.month_end_only and today != last(today):
+        return 0
+    if args.action not in ("update", "backfill"):
+        with closing(storage.connect(args.db)) as db:
+            if args.action.startswith("import-"):
+                expected = ".xlsx" if args.action=="import-excel" else ".csv"
+                if not args.file or args.file.suffix.lower() != expected:
+                    parser.error(f"--file must be {expected}")
+                print(storage.import_terms(db, args.file), "reviewed records processed")
+            elif args.action == "restore":
+                if not args.run_id or not args.out:
+                    parser.error("restore requires --run-id and --out")
+                storage.restore(db, args.run_id, args.out)
+            else:
+                print("Initialized", args.db)
+        return 0
+    if args.max_bytes <= 0 or args.offline != bool(args.cache):
+        parser.error("use a positive size limit and pair --offline with --cache")
+    if args.action == "backfill":
+        if not args.begin or not args.to or args.begin > args.to or args.month or args.as_of:
+            parser.error("backfill needs --from YYYY-MM --to YYYY-MM")
+        begin, finish = args.begin, args.to
+    else:
+        begin = finish = month(args.month or args.as_of or today, 0)
+        if args.as_of and (args.as_of > today or month(args.as_of, 0) != begin):
+            parser.error("invalid as-of date for month")
+    if finish > month(today, 0):
+        parser.error("future month")
+    root = args.out or Path("runs") / datetime.now(TZ).strftime("%Y%m%d-%H%M%S-%f")
+    if root.exists() and any(root.iterdir()):
+        parser.error("choose an empty output directory")
+    current, code, batch = begin, 0, {}
+    while current <= finish:
+        dest = root if args.action == "update" else root / current.strftime("%Y-%m")
+        end = args.as_of or min(last(current), today)
+        print("Output", dest)
+        meta = run(end, args.cache or dest/"raw", dest, args.offline,
+                   args.prior if current == begin else None, args.db, args.max_bytes, batch)
+        code = max(code, meta["exit_code"])
+        if code >= 3:
+            break
+        current = month(current, 1)
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, storage.sqlite3.Error) + PARSE_ERRORS as exc:
+        print("Cannot complete run:", exc)
+        raise SystemExit(4)

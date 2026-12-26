@@ -10,6 +10,8 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
+**v2.0 自动化范围**　独立程序采集上市清单、全口径保荐席位、HSAHP 和配发候选，保存 SQLite 快照。核准股数后可复算募资额。下文月报样例、分摊金额榜、行业分类、排队、基石与上市后表现包含代理或人工研究步骤。
+
 ## 公开月报样例
 
 **[下载 2025 年 3 月样例月报 · PDF](https://github.com/billyzly/hk-ipo-monitor/raw/refs/heads/main/examples/HK_IPO_Monitor_202503_Sample.pdf)**　·　[在线预览](examples/HK_IPO_Monitor_202503_Sample.pdf)　·　[English overview](#english)
@@ -107,40 +109,66 @@ PY
 
 ## 快速运行
 
-Python 3.10+、curl 和 Poppler 的 pdftotext。脚本只用 Python 标准库。macOS 可用 brew install poppler，Ubuntu 可用 sudo apt-get install poppler-utils。以下命令在项目根目录执行。
+v2.0 使用 Python 3.10+ 标准库、SQLite 和 curl。只有检索配发候选时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
-git clone https://github.com/billyzly/hk-ipo-monitor.git
-cd hk-ipo-monitor
-python3 -m unittest discover -s tests -v
-D=hk-ipo-monitor/scripts
+python3 -m unittest discover -s tests -b
+python3 -m hkipo init
 M=2026-11
 OUT="runs/$M-$(date +%s)"
-python3 "$D/monitor.py" --month "$M" --out "$OUT"
-python3 "$D/allotments.py" "$OUT"
-python3 "$D/check.py" "$OUT"
+python3 -m hkipo update --month "$M" --out "$OUT"
 ```
 
-换成目标年月即可。每次运行使用新的输出目录。下载阶段请遵循数据提供方的访问条件。遇到临时错误，先检查 manifest 中的对应来源。配发索引查不到时脚本尝试前一工作日，跨假期、扫描版和更正公告需要通过代码搜索复核。
+首次运行无需底稿。程序在当前工作目录创建 `.hkipo/monitor.sqlite3`，保存原始年表、指数文件、上市记录、保荐席位和审核结果。所有命令均可用 `--db` 指向同一数据库。未指定 `--out` 时自动新建时间戳目录。月中可指定 `--as-of YYYY-MM-DD`，当月默认截到运行当天。该参数过滤事件日期，不能还原历史披露时点。
 
-| 文件 | 用途 |
-| --- | --- |
-| manifest.json | 统计截止日、下载时间、源地址、内容摘要、覆盖情况和待核项目 |
-| listings.csv | 每笔上市的类别、价格、股数、募资额及原表位置 |
-| sponsors.csv · rank.csv | 保荐法人明细与 24 个月、12 个月、年内排名 |
-| hsahp.csv | 从去年同月末至本月末的日收盘序列 |
-| candidates.csv | 配发股数候选、公告页码和核对上下文 |
-| raw/ · allotments/ | 本地快照，默认排除在版本控制之外 |
+| 退出码 | 状态 | 如何处理 |
+|---|---|---|
+| 0 | SUCCESS | 采集范围内核对通过，可继续编报 |
+| 1 | 参数错误 | 检查路径、日期与参数 |
+| 2 | PARTIAL | 查看缺口，允许复核及初版 |
+| 3 | SOURCE_FAILED | 核心下载失败，核实来源再重跑 |
+| 4 | VALIDATION_FAILED | 文件、价格、主体或勾稽异常，暂停发布 |
+| 5 | SCHEMA_CHANGED | 年份或表头异常，更新映射后重跑 |
 
-初次运行没有历史底稿时，尚未核实的股数和金额留空。配发候选只证明数字相加吻合，还要确认对应的是最终全球发售数量。用 --ytd 查当年缺口。已核工作簿可通过 --prior 传入，第二表的 B/D/F/G 为代码、上市日、发行价和发售单位，配发公告链接位于 W 或 AK 列，第九表的 B/C/F/G/K 为历史上市日、代码、发行价、数量、公告链接。详见 [脚本](hk-ipo-monitor/scripts/monitor.py) 中的 carry。按相同日期、代码和价格复用有披露易链接的数量，遇到更正公告需先修订底稿。
+空库通常返回 2。调度器应保留该状态。脚本会动态查找主板中英文和 GEM 年表，无法发现时尝试已有地址。下载失败会重试，单文件默认上限 64 MiB，可通过 `--max-bytes` 调整。中英文主板按上市日和代码核对，GEM 合并双行表头。例外依据在 [corrections.json](hk-ipo-monitor/references/corrections.json) 中。
+
+| 输出 | 内容 |
+|---|---|
+| manifest.json | 运行编号、退出码、问题、来源、覆盖日期及统计值 |
+| listings.csv / excluded.csv | 发行明细和被排除或待判断的记录 |
+| sponsors.csv / sponsor_rank_all_mandates.csv | 保荐人明细和全口径席位榜，后者替代 rank.csv |
+| hsahp.csv | 指数日收盘序列 |
+| review.csv | 尚缺发售股数的记录，供复核后导入 |
+| raw/ | 本次运行原件和哈希清单 |
+
+`stats` 中的 `core` 为已发现的核心项目数。目标年度覆盖不足时，`hkd` 留空，`verified_subtotal_hkd` 仅合计已有审核依据的项目。GEM 表头日期可能停留在最后一宗交易日。日期早于观察日会触发复核，不能据此断言漏报或将空白期计为零。历史窗口的缺口单列，检查滚动排名时须查看 `unconfirmed_years` 和 `sources`。
+
+### 复核与再计算
 
 ```bash
-python3 "$D/monitor.py" --month "$M" --offline --cache "$OUT/raw" \
-  --prior /path/to/verified.xlsx --out "$OUT-verified"
-python3 "$D/check.py" "$OUT-verified" --strict
+D=hk-ipo-monitor/scripts
+python3 "$D/check.py" "$OUT"
+python3 "$D/allotments.py" "$OUT"
 ```
 
-严格模式在有待核项时返回退出码 2，结构或合计错误返回非零。即使检查通过，也要核对公告与出版时点。回溯使用今天下载的年表会包含后续修订。需要还原历史可用信息时，使用当时保存的快照。
+配发检索沿用数字候选算法。待核时返回 2，下载或解析失败查看终端及 `allotment_errors.json`。用 `--ytd` 扩到当年。先对照公告及更正文件，在 `review.csv` 的副本中填入绿鞋前 `units`、披露易链接 `allotment_url`，并将已核行的 `status` 改为 `VERIFIED`。保留五位代码、日期和发行价。不要直接导入候选行。
+
+```bash
+python3 -m hkipo import-csv --file reviewed.csv
+python3 -m hkipo update --month "$M" --offline --cache "$OUT/raw" --out "$OUT-reviewed"
+python3 "$D/check.py" "$OUT-reviewed"
+```
+
+已有核准 Excel 可改用 `python3 -m hkipo import-excel --file verified.xlsx`，或在采集时加 `--prior verified.xlsx`。按表头识别上市日、代码、发行价、发售单位数和公告链接，兼容同页多表及旧版 W、AK、K 列布局。导入只信任使用者已复核的输入，程序检查链接和匹配键，不能替代公告原文审核。重复导入相同数量会复用，数量冲突时整批回滚。当前版本没有更正写入命令，如须修正，用新的数据库导入完整已订正记录，保留旧库备查。
+
+### 跨月回填与快照
+
+```bash
+python3 -m hkipo backfill --from 2026-10 --to 2026-11 --out runs/replay
+python3 -m hkipo restore --run-id RUN_ID --out runs/restored
+```
+
+将 RUN_ID 换成 manifest 中的 run_id。回填时同一批次的每个文件只下载一次，按月保留明细及状态，遇 3–5 停止。独立更新会重新获取年表以发现修订，数据库按 SHA-256 去重原件。restore 恢复该批次的源文件，离线重算仍使用所选数据库的审核结果。新快照回读校验哈希，旧缓存无清单时按当前字节建立记录。数据库保存下载时间和源表截至日，未知的官方发布时间留空。版本标识为内容摘要。使用当下的年表回填可能包含后续修订，严格 PIT 查询、自动差异报告及配发语义提取尚未提供。
 
 ## 在代理中使用
 
@@ -174,7 +202,7 @@ python3 "$D/check.py" "$OUT-verified" --strict
 
 HK IPO Monitor follows Hong Kong IPOs from the first public filing to the twentieth trading day. The research workflow covers issuance, sector mix, pricing, the listing pipeline, sponsors, cornerstone allocations, advisers, subscriptions, aftermarket returns and the Hang Seng Stock Connect China AH Premium Index (HSAHP).
 
-The project combines a **standalone Python collector** with a **research agent skill**. The collector downloads public records, matches issuers by listing date and stock code, and flags gaps. An agent with web, PDF and spreadsheet tools then checks prospectuses, allotment results and amendments before preparing a Chinese monthly report and a source-linked workbook. You can use the CSV outputs on their own.
+The project combines a **standalone Python collector** with a **research agent skill**. The collector downloads public records, matches issuers by listing date and stock code, and flags gaps. An agent with web, PDF and spreadsheet tools then checks prospectuses, allotment results and amendments before preparing a Chinese monthly report and a source-linked workbook. You can use the CSV outputs on their own. The illustrated research reports include additional reviewed data and calculations.
 
 ### Why the numbers differ
 
@@ -187,11 +215,11 @@ The project combines a **standalone Python collector** with a **research agent s
 
 ### Getting started
 
-Use Python 3.10 or newer, curl and Poppler's `pdftotext`. The Python scripts use only the standard library. Run the [quick start](#快速运行) from the repository root. Change `M` to the reporting month and use a fresh output directory for each run.
+Run from the repository root with Python 3.10+ and curl. PDF candidate search also uses Poppler. See the [quick start](#快速运行) for examples.
 
-1. **Collect.** `monitor.py` reads Main Board and GEM reports and the index series. Review `manifest.json` for source URLs, coverage and unresolved items. The output includes `listings.csv`, `sponsors.csv`, `rank.csv` and `hsahp.csv`.
-2. **Verify.** `allotments.py` looks for missing offer sizes. Check every candidate against the linked PDF page before accepting it. Use `--ytd` to include earlier months. A sum that matches can still describe a different share count.
-3. **Reconcile.** Use `--prior` with a verified workbook in a supported layout. Sheet 2 uses B/D/F/G for code, listing date, price and units, with the filing link in W or AK. Sheet 9 uses B/C/F/G/K for date, code, price, units and filing link. Headers are checked in Chinese. Run `check.py` on the output directory. In strict mode, exit code 2 indicates unresolved review items.
+1. **Collect.** Run `python3 -m hkipo update --month 2026-11` without a workbook. SQLite stores input bytes by content hash and facts by run. Read the manifest before citing any totals. The seat-count file is now `sponsor_rank_all_mandates.csv`.
+2. **Review.** Verify allotment results against the filings. Import reviewed rows via `import-csv --file reviewed.csv` or `import-excel --file verified.xlsx`. Run update again with the same database and a fresh output folder.
+3. **Reconcile.** Both collection and validation return 2 for incomplete evidence, 3 for missing essential sources, 4 for validation errors and 5 for changed schemas. Only 0 signifies completion for the collection scope. Historical backfills may include revisions.
 4. **Report.** Install the complete [skill directory](hk-ipo-monitor) in a compatible client. Ask the agent to verify the target month, reconcile the two sponsor tables and deliver a PDF and a workbook with links. If evidence is incomplete, label the results provisional and list the gaps.
 
 ### Sources and scheduling
