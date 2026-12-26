@@ -19,6 +19,8 @@ from sources import Collector, LIMIT
 from status import CODES, outcome
 from workbooks import SchemaError, carry, clean, read_board, table
 import storage
+import allotments
+import league
 
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
@@ -104,23 +106,25 @@ def sponsor_names(raw, english, day, code):
     return names, evidence
 
 
-def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None):
+def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None):
     out.mkdir(parents=True, exist_ok=True)
     if (out/"manifest.json").exists() or (out/"raw").exists():
         raise ValueError("choose a new output directory")
     with closing(storage.connect(db_path or out/".hkipo"/"monitor.sqlite3")) as db:
-        return collect(end, cache, out, offline, prior, db, limit, batch)
+        return collect(end, cache, out, offline, prior, db, limit, batch, offers)
 
 
-def collect(end, cache, out, offline, prior, db, limit, batch):
+def collect(end, cache, out, offline, prior, db, limit, batch, offers):
     start, ytd = month(end, -23), date(end.year, 1, 1)
     problems, seats, deals, excluded = [], [], [], []
-    blocked = set()
+    blocked, failed_years = set(), set()
 
     def problem(status, source, message, year=None):
         problems.append(dict(status=status, source=source, message=str(message)))
         if year is not None:
             blocked.add(year)
+            if CODES[status] >= 3:
+                failed_years.add(year)
 
     if end != last(end) or end > datetime.now(TZ).date():
         problem("PARTIAL", "calendar", "Month still open")
@@ -185,8 +189,6 @@ def collect(end, cache, out, offline, prior, db, limit, batch):
                         problem("VALIDATION_FAILED", ref, f"price: {e}", y)
                         px = None
                     n, url = units.get((day, code, px), (None, ""))
-                    if not n and day >= ytd:
-                        problem("PARTIAL", ref, "verify offer units before greenshoe")
                 loc = sources[key]["url"]
                 labels = set()
                 for filed in names:
@@ -207,6 +209,18 @@ def collect(end, cache, out, offline, prior, db, limit, batch):
         problem("VALIDATION_FAILED", "boards", f"duplicate listings: {sorted(duplicates)}", end.year)
         deals = [r for r in deals if tuple(r[:2]) not in duplicates]
         seats = [r for r in seats if tuple(r[:2]) not in duplicates]
+    evidence = []
+    # Older-year gaps invalidate rolling ranks but do not prevent current-year
+    # PDF diagnostics. A failed run never promotes evidence to reusable facts.
+    if offers and end.year not in failed_years:
+        evidence = allotments.extract(deals, end, fetch, **offers)
+        for entry in evidence:
+            if entry["status"] == "FAILED":
+                problem("PARTIAL", entry["code"], entry["reason"])
+    allotments.write_review(out, evidence)
+    for day, code, _, _, typ, _, n, *_ in deals:
+        if typ == "ipo" and not n and day >= str(ytd):
+            problem("PARTIAL", f"{day} {code}", "verify offer units before greenshoe")
     ah, series = None, []
     try:
         ah, series = prices(json.loads(fetch.get("hsahp", HSI).read_bytes()), end)
@@ -234,20 +248,26 @@ def collect(end, cache, out, offline, prior, db, limit, batch):
         stats[label] = dict(core=len(v), missing=sum(not r[6] for r in v),
                             verified_subtotal_hkd=str(sum(r[7] for r in v if r[6])) if any(r[6] for r in v) else None,
                             hkd=str(sum(r[7] for r in v)) if complete else None)
+    sponsor_blocked = end.year in blocked or bool(failed_years) or any(
+        "sponsor" in p["message"] and p["source"].startswith(str(end.year)) for p in problems)
+    tables, coverage = league.calculate(out, str(end), sponsor_blocked)
+    for name, rows in tables.items():
+        dump(out/(name+".csv"), league.SCHEMAS[name], rows)
     state = outcome(problems)
-    meta = dict(version="2.0", run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
+    meta = dict(version="2.1", league=coverage, sponsor_blocked=sponsor_blocked,
+                extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
                 issues=[p["source"]+": "+p["message"] for p in problems], problems=problems,
                 sources=sources, notes=fetch.notes, unconfirmed_years=sorted(blocked))
-    if meta["exit_code"] < 3:
+    if meta["exit_code"] < 3 or evidence:
         try:
             check(out, meta, quiet=True)
         except PARSE_ERRORS + (OSError, csv.Error) as e:
             problem("VALIDATION_FAILED", "outputs", e)
             meta.update(status="VALIDATION_FAILED", exit_code=4)
             meta["issues"].append(f"outputs: {e}")
-    storage.save(db, meta, fetch.raw, deals, seats, series)
+    storage.save(db, meta, fetch.raw, deals, seats, series, evidence)
     for path, data in [(fetch.raw/"index.json", sources), (out/"manifest.json", meta)]:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print(end, meta["status"], "run", meta["run_id"], "items to check:", len(problems))
@@ -279,7 +299,19 @@ def main(argv=None):
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--month-end-only", action="store_true")
     parser.add_argument("--max-bytes", type=int, default=LIMIT)
+    parser.add_argument("--allotments", choices=["month","ytd"], help="Resolve missing offer sizes")
+    parser.add_argument("--documents", type=Path, help="Directory of CODE-HKEXID_c.pdf files")
+    parser.add_argument("--fetch-pdfs", action="store_true", help="Allow live PDF lookup with cached board reports")
+    parser.add_argument("--ocr", default="auto", help="auto, off or Tesseract language codes")
     args = parser.parse_args(argv)
+    offers = None
+    if args.allotments:
+        docs = args.documents or (args.cache if args.offline and not args.fetch_pdfs else None)
+        if docs is not None and not docs.is_dir():
+            parser.error("missing document folder")
+        offers = dict(scope=args.allotments, documents=docs, ocr=args.ocr)
+    elif args.documents or args.fetch_pdfs:
+        parser.error("--documents and --fetch-pdfs require --allotments")
     today = datetime.now(TZ).date()
     if args.month_end_only and today != last(today):
         return 0
@@ -318,7 +350,7 @@ def main(argv=None):
         end = args.as_of or min(last(current), today)
         print("Output", dest)
         meta = run(end, args.cache or dest/"raw", dest, args.offline,
-                   args.prior if current == begin else None, args.db, args.max_bytes, batch)
+                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers)
         code = max(code, meta["exit_code"])
         if code >= 3:
             break

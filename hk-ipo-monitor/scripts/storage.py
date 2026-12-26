@@ -30,6 +30,9 @@ def connect(path):
         FOREIGN KEY(run_id,day,code) REFERENCES listings);
     CREATE TABLE IF NOT EXISTS index_prices(
         run_id TEXT REFERENCES runs, day TEXT, close REAL, PRIMARY KEY(run_id,day));
+    CREATE TABLE IF NOT EXISTS offer_reviews(
+        run_id TEXT REFERENCES runs, day TEXT, code TEXT, status TEXT, details TEXT,
+        PRIMARY KEY(run_id,day,code));
     CREATE TABLE IF NOT EXISTS offer_terms(
         day TEXT, code TEXT, price TEXT, units INTEGER CHECK(units>0), url TEXT NOT NULL,
         evidence_hash TEXT NOT NULL, imported_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -57,7 +60,7 @@ def terms(db):
             db.execute("SELECT day,code,price,units,url FROM offer_terms")}
 
 
-def save(db, meta, raw, deals, seats, series):
+def save(db, meta, raw, deals, seats, series, evidence=()):
     run = meta["run_id"]
     with db:
         db.execute("INSERT INTO runs VALUES(?,?,?,?)",
@@ -69,6 +72,16 @@ def save(db, meta, raw, deals, seats, series):
             db.execute("INSERT INTO source_documents VALUES(?,?,?,?,?,?,?)",
                        (run, key, item["url"], sha, item["retrieved_at"], item["published_at"],
                         item.get("data_through")))
+        for item in evidence:
+            key = item["date"], item["code"], item["price"]
+            db.execute("INSERT INTO offer_reviews VALUES(?,?,?,?,?)",
+                       (run, *key[:2], item["status"], json.dumps(item, ensure_ascii=False)))
+            if item["status"] == "VERIFIED" and meta["exit_code"] < 3:
+                sha = meta["sources"][item["source"]]["sha256"]
+                db.execute("INSERT OR IGNORE INTO offer_terms(day,code,price,units,url,evidence_hash) VALUES(?,?,?,?,?,?)",
+                           (*key, item["units"], item["url"], sha))
+                if db.execute("SELECT units FROM offer_terms WHERE day=? AND code=? AND price=?",key).fetchone()[0] != item["units"]:
+                    raise ValueError("conflicting concurrent offer import")
         db.executemany("INSERT INTO listings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        [(run, *(str(v) if isinstance(v, Decimal) else v for v in row)) for row in deals])
         db.executemany("INSERT INTO listing_sponsors VALUES(?,?,?,?,?,?,?)",

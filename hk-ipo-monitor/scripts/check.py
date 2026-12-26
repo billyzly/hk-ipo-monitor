@@ -5,6 +5,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 import argparse
+import league
 from sources import digest
 from status import CODES, outcome
 
@@ -70,6 +71,20 @@ def check(folder, meta=None, quiet=False):
             require(amount==Decimal(summary["hkd"]),"Wrong proceeds")
     if meta["hsahp"]:
         require(bool(h) and h[-1]["date"]<=end and float(h[-1]["close"])==meta["hsahp"]["close"],"Check HSAHP")
+    if "league" in meta:
+        league.validate(folder, meta)
+        evidence = json.loads((folder/"allotments.json").read_text(encoding="utf-8"))
+        require(Counter(r["status"] for r in evidence) == meta["extraction"], "Wrong verification counts")
+        lookup = {(x["date"], x["code"]): x for x in a}
+        for item in evidence:
+            deal = lookup[item["date"], item["code"]]
+            if item["status"] == "VERIFIED":
+                require(item["units"] == item["hk"]+item["international"]+item.get("reserved",0)
+                        and str(item["units"]) == deal["units"] and item["price"] == deal["price"]
+                        and item["url"] == deal["allotment_url"] and not item["ocr_pages"]
+                        and item["source"] in meta["sources"], "Bad PDF approval")
+            else:
+                require(not deal["units"], "Unverified units imported")
     if not quiet:
         print("Reconciled",len(a),"listings,",len(s),"seats,",len(r),"sponsors,",len(h),"closes")
         print("Open items:",len(meta["issues"]))

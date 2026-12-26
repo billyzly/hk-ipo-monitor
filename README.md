@@ -10,7 +10,7 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-**v2.0 自动化范围**　独立程序采集上市清单、全口径保荐席位、HSAHP 和配发候选，保存 SQLite 快照。核准股数后可复算募资额。下文月报样例、分摊金额榜、行业分类、排队、基石与上市后表现包含代理或人工研究步骤。
+**v2.1 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，保存 SQLite 快照。行业分类、发行市值、排队、备案、基石、认购倍数及上市后表现仍需代理或人工补齐。[查阅验证结果和限制](hk-ipo-monitor/references/validation-v2.1.md)
 
 ## 公开月报样例
 
@@ -61,23 +61,28 @@ flowchart TD
 
 **复现一次股数检查。** [蜜雪集团配发公告第 3 页](https://www1.hkexnews.hk/listedco/listconews/sehk/2025/0228/2025022801728_c.pdf#page=3)披露，香港公开发售 8,530,000 股，国际发售 8,529,900 股。两者合计 17,059,900 股，按发行价 202.50 港元计算，募资 3,454,629,750 港元。
 
-在仓库根目录运行以下命令。第二次检查故意把国际发售量增加 1 股，验证程序能否排除不匹配的候选值。
+以下用简化的模拟摘要测试核验逻辑。把国际发售量增加 1 股后，应转入人工复核。
 
 ```bash
 PYTHONPATH=hk-ipo-monitor/scripts python3 - <<'PY'
-from allotments import proposals
+from offer_parser import parse
 
-def check_shares(international):
-    text = f"总发售 17,059,900 香港 8,530,000 国际 {international:,}"
-    return bool(proposals(text))
+summary = '''股份代號 123
+開始買賣日期 2025年12月1日
+最終發售價 2.50 港元
+發售股份及股本
+發售股份數目（於超額配股權獲行使前） 1,000,000
+香港公開發售的最終發售股份數目 100,000
+國際發售的最終發售股份數目 900,000'''
+def status(text):
+    return parse(text, "00123", "2025-12-01", "2.50")["status"]
 
-assert check_shares(8_529_900)
-assert not check_shares(8_529_901)
-print("通过：公告股数相符，增加 1 股的测试样本已被排除。")
+assert status(summary) == "VERIFIED"
+assert status(summary.replace("900,000", "900,001")) == "REVIEW_REQUIRED"
 PY
 ```
 
-程序只筛选加总相符的候选值。研究人员仍须核实公告中的字段含义、发售量调整及超额配股安排。更多边界测试见[测试用例](tests/test_monitor.py)。
+更多边界测试见[测试用例](tests/test_offers.py)。
 
 ## 研究范围
 
@@ -109,7 +114,7 @@ PY
 
 ## 快速运行
 
-v2.0 使用 Python 3.10+ 标准库、SQLite 和 curl。只有检索配发候选时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
+v2.1 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
 python3 -m unittest discover -s tests -b
@@ -143,15 +148,26 @@ python3 -m hkipo update --month "$M" --out "$OUT"
 
 `stats` 中的 `core` 为已发现的核心项目数。目标年度覆盖不足时，`hkd` 留空，`verified_subtotal_hkd` 仅合计已有审核依据的项目。GEM 表头日期可能停留在最后一宗交易日。日期早于观察日会触发复核，不能据此断言漏报或将空白期计为零。历史窗口的缺口单列，检查滚动排名时须查看 `unconfirmed_years` 和 `sources`。
 
-### 复核与再计算
+### 核准配发与复算
 
 ```bash
 D=hk-ipo-monitor/scripts
-python3 "$D/check.py" "$OUT"
-python3 "$D/allotments.py" "$OUT"
+python3 -m hkipo update --month "$M" --allotments month --out "$OUT-offers"
+python3 "$D/check.py" "$OUT-offers"
 ```
 
-配发检索沿用数字候选算法。待核时返回 2，下载或解析失败查看终端及 `allotment_errors.json`。用 `--ytd` 扩到当年。先对照公告及更正文件，在 `review.csv` 的副本中填入绿鞋前 `units`、披露易链接 `allotment_url`，并将已核行的 `status` 改为 `VERIFIED`。保留五位代码、日期和发行价。不要直接导入候选行。
+`--allotments month` 查当月缺失的股数，`--allotments ytd` 查年内缺口。省略时沿用基础采集流程。系统先查中文公告索引，必要时逐日回查此前一周的工作日。只处理上市前 14 天至挂牌日、代码匹配的配发公告。索引缺项或多份匹配转人工，不会自动跟踪所有更正公告。已入库股数按上市日、代码及发行价复用，定期核对更正公告。
+
+- 如已有下载原件，可用 `--documents PATH` 并按 `五位代码-原PDF文件名` 保存，例如 `09917-2026110901212_c.pdf`。只使用可信且保留原文件名的披露易原件，程序按交易板块及文件名推定本地文件的官方链接。
+- `--offline --cache PATH` 同时禁用年表和配发联网。需复用年表、在线补查配发时加 `--fetch-pdfs`。兼容入口 `python3 "$D/allotments.py" "$OUT" --out "$OUT-offers"` 默认沿用年表并联网查 PDF，结果写入新目录。使用自定义数据库时传入相同的 `--db`。
+- 原生文本按版面保留行和页，扫描全文查找中英文发售摘要。校验代码、交易日期、港元发行价、股份单位、分配及超额配售口径。单列的优先发售只在国际份额明确排除该项时加回。可识别的同口径总额按披露精度核对。仅披露初始量时，须有两项最终分配、相符的初始量和总额旁证。
+- 缺少可用摘要时，尝试识别少文字页面。OCR 需另装 Poppler 的 pdftoppm 和 Tesseract，建议安装 chi_tra 与 eng 语言包。可用 `--ocr chi_tra+eng` 指定语言或 `--ocr off` 关闭。OCR 结果一律保留人工复核。
+- `candidates.csv` 按项目列出核准、待核或失败状态。`allotments.json` 另存原文标签、链接、页码和失败原因，`allotment_errors.json` 单列失败项。通过核对且运行无严重错误时，程序将已核数据和证据哈希写入 SQLite。只有股数缺口的项目出现在 `review.csv`，请按目标期间筛选。
+- 历史年表失效时，程序仍可输出目标年 PDF 诊断。退出码 3–5 的运行不写入可复用的自动核准记录，滚动榜暂停引用。
+
+**保荐人榜单**　`sponsor_rank_core_ipo.csv` 给出核心宗数，`sponsor_rank_allocated_proceeds.csv` 给出联席均分金额与份额，均含 month 和 ytd。`sponsor_deal_allocation.csv` 保存年内逐笔明细。排名用未舍入的分数计算，同额并列。金额精确到百万分之一港元并按名称顺序分配尾差，份额以最大余数法保留十二位小数。分摊金额不代表实际收费。样本内占比为 `verified_share`，仅在覆盖完整时填写 `market_share`。全口径席位榜始终独立。
+
+**人工复核**　对照公告及更正文件，在 `review.csv` 的副本填入绿鞋前 `units`、披露易链接 `allotment_url`，将已核行的 `status` 改为 `VERIFIED`。保存为 reviewed.csv，保留五位代码、日期和发行价。
 
 ```bash
 python3 -m hkipo import-csv --file reviewed.csv
@@ -168,7 +184,7 @@ python3 -m hkipo backfill --from 2026-10 --to 2026-11 --out runs/replay
 python3 -m hkipo restore --run-id RUN_ID --out runs/restored
 ```
 
-将 RUN_ID 换成 manifest 中的 run_id。回填时同一批次的每个文件只下载一次，按月保留明细及状态，遇 3–5 停止。独立更新会重新获取年表以发现修订，数据库按 SHA-256 去重原件。restore 恢复该批次的源文件，离线重算仍使用所选数据库的审核结果。新快照回读校验哈希，旧缓存无清单时按当前字节建立记录。数据库保存下载时间和源表截至日，未知的官方发布时间留空。版本标识为内容摘要。使用当下的年表回填可能包含后续修订，严格 PIT 查询、自动差异报告及配发语义提取尚未提供。
+将 RUN_ID 换成 manifest 中的 run_id。回填时同一批次的每个文件只下载一次，按月保留明细及状态，遇 3–5 停止。独立更新会重新获取年表以发现修订，数据库按 SHA-256 去重原件。restore 恢复该批次的源文件，离线重算仍使用所选数据库的审核结果。新快照回读校验哈希，旧缓存无清单时按当前字节建立记录。数据库保存下载时间和源表截至日，未知的官方发布时间留空。版本标识为内容摘要。使用当下的年表回填可能包含后续修订，严格 PIT 查询和自动差异报告尚未提供。
 
 ## 在代理中使用
 
@@ -215,12 +231,12 @@ The project combines a **standalone Python collector** with a **research agent s
 
 ### Getting started
 
-Run from the repository root with Python 3.10+ and curl. PDF candidate search also uses Poppler. See the [quick start](#快速运行) for examples.
+Run from the repository root with Python 3.10+ and curl. Allotment verification uses Poppler. Optional Tesseract OCR always requires review. See the [quick start](#快速运行) for examples.
 
 1. **Collect.** Run `python3 -m hkipo update --month 2026-11` without a workbook. SQLite stores input bytes by content hash and facts by run. Read the manifest before citing any totals. The seat-count file is now `sponsor_rank_all_mandates.csv`.
-2. **Review.** Verify allotment results against the filings. Import reviewed rows via `import-csv --file reviewed.csv` or `import-excel --file verified.xlsx`. Run update again with the same database and a fresh output folder.
+2. **Review.** Add `--allotments month` or `--allotments ytd` to check missing terms. Check unresolved items and amendments against filings. Import reviewed rows via `import-csv --file reviewed.csv` or `import-excel --file verified.xlsx`. Run update again with the same database and a fresh output folder.
 3. **Reconcile.** Both collection and validation return 2 for incomplete evidence, 3 for missing essential sources, 4 for validation errors and 5 for changed schemas. Only 0 signifies completion for the collection scope. Historical backfills may include revisions.
-4. **Report.** Install the complete [skill directory](hk-ipo-monitor) in a compatible client. Ask the agent to verify the target month, reconcile the two sponsor tables and deliver a PDF and a workbook with links. If evidence is incomplete, label the results provisional and list the gaps.
+4. **Report.** Install the complete [skill directory](hk-ipo-monitor) in a compatible client. Ask the agent to verify the target month, reconcile the sponsor tables and deliver a PDF and a workbook with links. If evidence is incomplete, label the results provisional and list the gaps.
 
 ### Sources and scheduling
 

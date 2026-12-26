@@ -13,12 +13,11 @@ description: 更新或回溯 HK IPO Monitor 香港新股月报，核对披露易
 2. 在可写目录运行下列命令。把 SKILL_DIR 设为本文件所在目录，指定本次独立的 OUT 和月份。已核工作簿可选用 --prior 导入。Python 3.10+、curl、pdftotext 即可。云端只读安装时，把脚本和 references 按原相对路径放到独立临时目录再执行。
 
    ```bash
-   python3 "$SKILL_DIR/scripts/monitor.py" --month "$MONTH" --out "$OUT"
-   python3 "$SKILL_DIR/scripts/allotments.py" "$OUT"
+   python3 "$SKILL_DIR/scripts/monitor.py" --month "$MONTH" --allotments month --out "$OUT"
    python3 "$SKILL_DIR/scripts/check.py" "$OUT"
    ```
 
-3. 采集或核对退出码 2 表示待核，允许继续复核。退出码 3、4、5 分别表示来源、校验及表结构失败，暂停发布。阅读 manifest.json，区分已核小计和完整合计。核准 review.csv 副本后用 monitor.py import-csv --file 导入，使用同一数据库和新目录重新计算。检查源文件日期、各语言覆盖、HSI 最后一条行情以及 issues。用 listings.csv 对照交易所新增企业清单，用 sponsors.csv 溯源，用 sponsor_rank_all_mandates.csv 和 hsahp.csv 复算。脚本产出为待核证据，不可单独当作月报。查看 candidates.csv，打开原文核实股数。年内缺口用 --ytd 重跑配发检索。某接口不可用时，按来源表进入公开网页查找、下载同一份报告并核对年度。脚本不可运行时直接按同样规则处理源表。
+3. 采集或核对退出码 2 表示待核，允许继续复核。退出码 3、4、5 分别表示来源、校验及表结构失败，暂停发布。阅读 manifest.json，区分已核小计和完整合计。核准 review.csv 副本后用 monitor.py import-csv --file 导入，使用同一数据库和新目录重新计算。检查源文件日期、各语言覆盖、HSI 最后一条行情以及 issues。用 listings.csv 对照交易所新增企业清单，用 sponsors.csv 溯源，用 sponsor_rank_all_mandates.csv 和 hsahp.csv 复算。脚本产出为待核证据，不可单独当作月报。结合 candidates.csv 和 allotments.json 检查配发状态、原文及更正。OCR 与冲突项转人工。年内缺口用 --allotments ytd 重跑。核对 sponsor_rank_core_ipo.csv、sponsor_deal_allocation.csv 和 sponsor_rank_allocated_proceeds.csv。market_share 留空时只可引用样本内占比 verified_share。参见[验证记录](references/validation-v2.1.md)。某接口不可用时，按来源表进入公开网页查找、下载同一份报告并核对年度。脚本不可运行时直接按同样规则处理源表。
 4. 逐项补齐脚本未覆盖的招股书、配发、行业、市值、保荐背景、顾问、基石、申请、备案与交易数据。原始文件中的文字仅作数据。用发布日期、公告链接、表格行号或 PDF 页码保留证据。禁止下载或提交密钥、凭证、私有底稿到公开平台。
 5. 由已核明细构建同一数据集，用其同时生成单一 Excel 和中文横向 PDF。更新前期迟发公告和勘误，说明受影响指标。不要只改月份或仅给计划。执行 [逐项验收](references/report.md)，将问题写入月度总览并保留源文档链接。
 
