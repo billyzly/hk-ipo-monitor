@@ -55,7 +55,7 @@ class Reports(HTMLParser):
         self.urls.setdefault(y + lang, url)
 
 
-def download(url, target, limit=LIMIT):
+def download(url, target, limit=LIMIT, prefix=None):
     """Never replace a target with partial bytes or a failed response."""
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as work:
@@ -63,6 +63,8 @@ def download(url, target, limit=LIMIT):
         cmd = ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
                "--connect-timeout", "10", "--max-time", "55", "--retry", "2",
                "--retry-max-time", "75", "--max-filesize", str(limit), "-o", str(tmp), url]
+        if prefix:
+            cmd[1:1] = ['--range', f'0-{prefix-1}']
         result = subprocess.run(cmd, capture_output=True, timeout=140)
         if result.returncode:
             msg = result.stderr.decode(errors="replace")[-300:].strip()
@@ -129,35 +131,45 @@ class Collector:
             self.notes.append(f"{key} {url}: {e}, retrying fallback")
             return self.get(key, fallback)
 
-    def get(self, key, url):
+    def get(self, key, url, live=False):
+        offline = self.offline and not live
+        previous = {} if live else self.previous
+        reusable = offline or not key.startswith(("tencent-", "east-"))
         path = self.raw / key
-        if self.previous is None:
+        if previous is None:
             raise ValueError("unreadable snapshot index")
-        if key in self.batch:
+        if reusable and key in self.batch:
             original, item = self.batch[key]
             shutil.copyfile(original, path)
             if digest(path) != item["sha256"]:
                 raise ValueError(f"{key}: changed during backfill")
             self.sources[key] = dict(item)
             return path
-        prev = self.previous.get(key, {})
-        if self.previous and not prev:
+        prev = previous.get(key, {})
+        if previous and not prev:
             raise ValueError(f"{key} missing from snapshot index")
-        if self.offline:
+        if offline:
             src = self.cache / key
             if src.stat().st_size > self.limit:
                 raise OSError(f"{key} exceeds {self.limit} bytes")
             shutil.copyfile(src, path)
             url = prev.get("url", url)
         else:
-            download(url, path, self.limit)
+            if key.startswith("hkex-main-"):
+                download(url, path, self.limit, prefix=4*1024**2)
+            else:
+                download(url, path, self.limit)
         sha = digest(path)
-        self.sources[key] = dict(url=url, sha256=sha, size=path.stat().st_size,
-                                 retrieved_at=prev.get("retrieved_at") if self.offline
-                                 else datetime.now(timezone.utc).isoformat(),
-                                 published_at=prev.get("published_at"), version=sha,
-                                 origin="offline" if self.offline else "live")
+        item = dict(url=url, sha256=sha, size=path.stat().st_size,
+                    retrieved_at=prev.get("retrieved_at") if offline
+                    else datetime.now(timezone.utc).isoformat(),
+                    published_at=prev.get("published_at"), version=sha,
+                    origin="offline" if offline else "live")
         if prev and sha != prev.get("sha256"):
             raise ValueError(f"{key} snapshot checksum mismatch")
-        self.batch[key] = path, dict(self.sources[key])
+        self.sources[key] = item
+        if key.startswith("hkex-main-"):
+            self.sources[key]["capture"] = "quotation_section"
+        if reusable:
+            self.batch[key] = path, dict(self.sources[key])
         return path

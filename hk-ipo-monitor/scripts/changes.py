@@ -25,6 +25,9 @@ def facts(files):
         for r in rows("cornerstones"):
             facts=deals[r["date"],r["code"]]["research"]
             facts.setdefault("investors",[]).append([r["name"],r["units"]])
+    if "market_returns.csv" in files:
+        for r in rows("market_returns"):
+            deals[r["date"],r["code"]]["aftermarket"] = {k:v for k,v in r.items() if k.startswith("d") and k!="date"}
     index = {r["date"]:r["close"] for r in rows("hsahp")}
     return deals, index
 
@@ -57,9 +60,10 @@ def compare(before, after):
         else:
             kind = "revised"
         x, y = left.get(key, {}), right.get(key, {})
-        if x and y and not ("research" in x and "research" in y):
-            x.pop("research",None)
-            y.pop("research",None)
+        for field in ("research","aftermarket"):
+            if x and y and not (field in x and field in y):
+                x.pop(field,None)
+                y.pop(field,None)
         delta = {field:[x.get(field),y.get(field)] for field in sorted(x.keys() | y.keys())
                  if x.get(field) != y.get(field)}
         if delta:

@@ -24,6 +24,7 @@ import league
 import gem_archive
 import history
 import research
+import aftermarket
 
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
@@ -109,15 +110,15 @@ def sponsor_names(raw, english, day, code):
     return names, evidence
 
 
-def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None):
+def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None, market=None):
     out.mkdir(parents=True, exist_ok=True)
     if (out/"manifest.json").exists() or (out/"raw").exists():
         raise ValueError("choose a new output directory")
     with closing(storage.connect(db_path or out/".hkipo"/"monitor.sqlite3")) as db:
-        return collect(end, cache, out, offline, prior, db, limit, batch, offers)
+        return collect(end, cache, out, offline, prior, db, limit, batch, offers, market)
 
 
-def collect(end, cache, out, offline, prior, db, limit, batch, offers):
+def collect(end, cache, out, offline, prior, db, limit, batch, offers, market):
     start, ytd = month(end, -23), date(end.year, 1, 1)
     problems, seats, deals, excluded = [], [], [], []
     blocked, failed_years = set(), set()
@@ -267,13 +268,20 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
     tables, coverage = league.calculate(out, str(end), sponsor_blocked)
     for name, rows in tables.items():
         dump(out/(name+".csv"), league.SCHEMAS[name], rows)
+    if market:
+        performance = aftermarket.collect(out,fetch,end,metrics,**market)
+        flag = aftermarket.severity(performance)
+        if flag:
+            problem(flag,"aftermarket",f"see market_issues.csv and coverage: {performance}")
     state = outcome(problems)
-    meta = dict(version="2.3", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
+    meta = dict(version="2.4", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
                 extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
                 issues=[p["source"]+": "+p["message"] for p in problems], problems=problems,
                 sources=sources, notes=fetch.notes, unconfirmed_years=sorted(blocked))
+    if market:
+        meta["aftermarket"] = performance
     if metrics is not None:
         meta.update(research_scope=offers["scope"],research=research.coverage(metrics))
     if meta["exit_code"] < 3 or evidence:
@@ -323,7 +331,14 @@ def main(argv=None):
     parser.add_argument("--documents", type=Path, help="Directory of CODE-HKEXID_c.pdf files")
     parser.add_argument("--fetch-pdfs", action="store_true", help="Allow live PDF lookup with cached board reports")
     parser.add_argument("--ocr", default="auto", help="auto, off or Tesseract language codes")
+    parser.add_argument("--aftermarket",metavar="month|recent|ytd|YYYY-MM-DD",
+                        help="Track the first 20 traded sessions of core IPOs since the selected start")
+    parser.add_argument("--fetch-quotes",action="store_true",help="Allow live prices with offline board reports")
     args = parser.parse_args(argv)
+    if args.aftermarket is not None and (not args.aftermarket or args.action not in ("update","backfill")):
+        parser.error("--aftermarket requires update or backfill and a scope")
+    if args.fetch_quotes and not (args.aftermarket and args.offline):
+        parser.error("--fetch-quotes requires --offline and --aftermarket")
     if args.research:
         if args.action not in ("update","backfill") or (args.allotments and args.allotments!=args.research):
             parser.error("research requires update/backfill and a single scope")
@@ -408,9 +423,19 @@ def main(argv=None):
         end = args.as_of or min(last(current), today)
         if args.research:
             offers.update(metrics=[],prospectuses=args.prospectuses)
+        market = None
+        if args.aftermarket:
+            scopes = {"month":current, "recent":month(current,-1), "ytd":date(end.year,1,1)}
+            try:
+                start = scopes.get(args.aftermarket) or date.fromisoformat(args.aftermarket)
+            except ValueError:
+                parser.error("invalid --aftermarket scope")
+            if not month(current,-23)<=start<=end:
+                parser.error("aftermarket start outside the 24-month listing window")
+            market = dict(start=str(start),live=args.fetch_quotes)
         print("Output", dest)
         meta = run(end, args.cache or dest/"raw", dest, args.offline,
-                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers)
+                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers, market)
         code = max(code, meta["exit_code"])
         if code >= 3:
             break
