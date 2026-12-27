@@ -286,7 +286,7 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers, market, t
         if flag:
             problem(flag,"profiles",f"see profile_issues.csv and sector_status: {breakdown['issues']}")
     state = outcome(problems)
-    meta = dict(version="2.6", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
+    meta = dict(version="2.7", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
                 extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
@@ -325,7 +325,7 @@ def main(argv=None):
 
     parser = Parser(description=__doc__)
     parser.add_argument("action", nargs="?", default="update",
-                        choices=["init","update","backfill","import-excel","import-csv","amend-csv","restore","pit","diff","snapshots"])
+                        choices=["init","update","backfill","import-excel","import-csv","amend-csv","restore","pit","diff","snapshots","workbook"])
     parser.add_argument("--month", type=parse_month)
     parser.add_argument("--from", dest="begin", type=parse_month)
     parser.add_argument("--to", type=parse_month)
@@ -356,7 +356,18 @@ def main(argv=None):
     parser.add_argument("--profiles",choices=["month","ytd"],help="Classify core IPOs and rank issuer advisers")
     parser.add_argument("--sector-review",type=Path,help="Reviewed sector CSV for a single update")
     parser.add_argument("--fetch-profiles",action="store_true",help="Allow live prospectus search with cached boards")
+    parser.add_argument("--history",action="append",type=Path,help="Earlier sealed evidence folder for workbook trends")
     args = parser.parse_args(argv)
+    if args.action=="workbook":
+        if not args.file or not args.file.is_dir() or not args.out:
+            parser.error("workbook needs --file RUN_FOLDER --out NEW.xlsx")
+        if any(getattr(args,k)!=parser.get_default(k) for k in vars(args)
+               if k not in ("action","file","out","history")):
+            parser.error("workbook only accepts --file, --history and --out")
+        import report_book
+        return report_book.export(args.file,args.out,args.history or [])
+    if args.history:
+        parser.error("--history requires workbook")
     if args.profiles and args.action not in ("update","backfill"):
         parser.error("--profiles requires update or backfill")
     if args.fetch_profiles and not (args.profiles and args.offline and not args.prospectuses):

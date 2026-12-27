@@ -10,7 +10,7 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-**v2.6 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。可按上市月追踪前 20 个成交日，计算回报、破发率、换手率与相对恒指表现。可跟踪公开申请、重递候选、聆讯后资料集、月末在审及获批待上市存量和赴港备案。新增行业建议、行业募资及发行市值汇总和四类中介排名。行业归属、跨名称主体匹配及文件缺口仍需人工复核。[行业与中介验收](hk-ipo-monitor/references/validation-v2.6.md) · [配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
+**v2.7 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。可按上市月追踪前 20 个成交日，计算回报、破发率、换手率与相对恒指表现。可跟踪公开申请、重递候选、聆讯后资料集、月末在审及获批待上市存量和赴港备案。支持行业建议、行业募资及发行市值汇总和四类中介排名。可从已冻结批次生成[十表 Excel 底稿](hk-ipo-monitor/references/validation-v2.7.md)。行业归属、跨名称主体匹配及文件缺口仍需人工复核。[行业与中介验收](hk-ipo-monitor/references/validation-v2.6.md) · [配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
 
 ## 公开月报样例
 
@@ -107,14 +107,14 @@ PY
 
 项目以[披露易](https://www.hkexnews.hk/)的新上市报告、招股章程及配发结果为基础，结合[港交所](https://www.hkex.com.hk/)市场统计与交易日报、[中国证监会](https://www.csrc.gov.cn/)境外上市备案信息及[恒生指数公司](https://www.hsi.com.hk/eng/indexes/all-indexes/ahpremium)的指数数据进行核对。
 
-- **独立运行 Python 脚本**可生成上市明细、保荐人榜单、指数日收盘序列及待核清单，供研究人员复算和进一步分析。
+- **独立运行 Python 脚本**可生成上市明细、保荐人榜单、指数日收盘序列、待核清单及含可重算公式和两类趋势图的 Excel 底稿。
 - **配合研究代理**可逐笔复核发行文件和更正公告，编制中文 PDF 月报及附原文链接和计算公式的 Excel 底稿。尚未披露或存在冲突的数据保留空值，注明缺口，并在后续版本中记录修订。
 
 [使用说明](hk-ipo-monitor/SKILL.md) · [数据口径](hk-ipo-monitor/references/method.md) · [报告结构与验收](hk-ipo-monitor/references/report.md)
 
 ## 快速运行
 
-v2.6 使用 Python 3.10+ 标准库、SQLite 和 curl。解析配发公告与招股书需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
+v2.7 使用 Python 3.10+ 标准库、SQLite 和 curl。解析配发公告与招股书需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
 python3 -m unittest discover -s tests -b
@@ -124,7 +124,7 @@ OUT="runs/$M-$(date +%s)"
 python3 -m hkipo update --month "$M" --out "$OUT"
 ```
 
-首次运行无需底稿。程序在当前工作目录创建 `.hkipo/monitor.sqlite3`，保存原始年表、指数文件、上市记录、保荐席位和审核结果。所有命令均可用 `--db` 指向同一数据库。未指定 `--out` 时自动新建时间戳目录。月中可指定 `--as-of YYYY-MM-DD`，当月默认截到运行当天。该参数过滤事件日期，不能还原历史披露时点。
+首次运行无需底稿。程序在当前工作目录创建 `.hkipo/monitor.sqlite3`，保存原始年表、指数文件、上市记录、保荐席位和审核结果。采集及历史查询命令可用 `--db` 指向同一数据库。未指定 `--out` 时自动新建时间戳目录。月中可指定 `--as-of YYYY-MM-DD`，当月默认截到运行当天。该参数过滤事件日期，不能还原历史披露时点。
 
 | 退出码 | 状态 | 如何处理 |
 |---|---|---|
@@ -257,6 +257,42 @@ python3 -m hkipo update --month 2026-11 --profiles ytd --research ytd \
 
 单次 `update` 可加 `--sector-review reviewed.csv`。列名为 `date,code,sector,reason,reviewer,url`，其中行业取自[分类字典](hk-ipo-monitor/references/profile_rules.json)，附判断理由、复核人和 HTTPS 证据链接。保留原建议，拒绝重复及范围外记录。离线使用带复核记录的快照时会复用该记录。只要仍有建议待审或字段缺失，就返回 2。非空样本的招股书全部读取失败时返回 3。详见[验证样本与局限](hk-ipo-monitor/references/validation-v2.6.md)。
 
+### 十表 Excel 底稿
+
+使用 `workbook` 从已冻结的采集结果或 `pit` 目录生成 Excel。Python 标准库直接写入 XLSX，导出过程不需要联网、安装 Office、连接数据库或提供旧工作簿。
+
+```bash
+python3 -m hkipo update --month 2026-11 --research ytd --profiles ytd \
+  --aftermarket recent --pipeline recent --out runs/202611
+python3 -m hkipo workbook --file runs/202611 --out HK_IPO_Monitor_202611_v1.xlsx
+```
+
+采集返回 2 时仍可导出待核版。导出会重验来源、输出摘要及各模块勾稽。目录需包含原始文件、清单和全部导出文件。遇到改动、未冻结批次、重复目标或无效历史时拒绝写入。输出文件先写到临时目录，再一次性发布，目标文件系统须支持硬链接。
+
+当前采集窗口为 24 个月。若已有更早冻结的批次，可重复传入 `--history` 将募资趋势向前延展至当年及此前三个日历年。例如在当期采集前已保存 2024 年末和 2025 年末批次，可运行
+
+```bash
+python3 -m hkipo workbook --file runs/202611 --history runs/202412 \
+  --history runs/202512 --out HK_IPO_Monitor_202611_v2.xlsx
+```
+
+旧快照只能补充较新窗口开始日以前的发行，不能补回后来已经移除的项目。旧快照的实际可用时间不得晚于主快照。需要补历史时，先准备历史快照，再重新采集当期。历史表仅补量价，保荐榜仍使用本期滚动窗口。样本有缺口时，趋势表示已核小计。
+
+| 工作表 | 复核重点 |
+| --- | --- |
+| 月度总览 | 质量检查、当月成交表现、十表导航、采集日期与修订记录 |
+| 发行明细 | 核心 IPO 量价、定价、认购、行业、顾问、发行市值及 D1、D5、D20 |
+| 保荐份额 | 逐笔均分，区分已核样本占比与全市场份额，表下列出核心榜 |
+| 基石获配 | 获配股数、金额、占发售量比例、原文页码及名称待核状态 |
+| 交易行情 | 逐日收盘、成交、回报、超额回报、来源及各上市月份样本数 |
+| 申请进度 | 月末在审及获批存量、申请和备案文件、主体记录 |
+| 募资趋势 | 四年单月与累计募资、行业样本分布 |
+| AH 溢价 | 指数收盘、A 股溢价和 H 股隐含折价 |
+| 历年发行 | 与本年分开保存的历史核心发行量价、原始链接 |
+| 保荐人排名 | 全口径滚动席位排名、逐笔来源及四类发行人中介排名 |
+
+核心或历史快照待核、模块未采集、历史覆盖不足等情况会输出待核版并返回 2。`workbook` 只读快照，修改 Excel 不会更改源记录。蓝色数值来自快照，绿色表示跨表公式。核心榜、部分分组统计及证据状态以快照为准。正式修订时在上游核准，再重新生成底稿。详见[验收与已知限制](hk-ipo-monitor/references/validation-v2.7.md)。
+
 ### 跨月回填与快照
 
 ```bash
@@ -341,6 +377,8 @@ Use `--aftermarket recent` to refresh the current and previous listing cohorts. 
 Use `--pipeline recent` to collect three months of application proofs, post-hearing information packs, official HKEX queue figures and CSRC disclosures. First appearances and possible refilings are based on the available name history. The queue comes from the official monthly report. CSRC flows use publication dates, with signature dates reported separately. Later application statuses are withheld on historical backfills.
 
 Use `--profiles month` or `--profiles ytd` for sector suggestions, issuer counsel by jurisdiction, reporting accountants and industry consultants. Add `--research` with the same scope for market capitalisation. Review suggestions before publication. The sector tables distinguish observed amounts from full coverage. The [validation notes](hk-ipo-monitor/references/validation-v2.6.md) describe the labelled sample and exceptions.
+
+Run `python3 -m hkipo workbook --file runs/202611 --out HK_IPO_Monitor_202611_v1.xlsx` to export a sealed evidence directory as a ten-sheet workbook. No spreadsheet application or third-party Python package is required. Optional `--history` directories extend the fundraising series using only snapshots available by the selected run. Partial workbooks return 2. See the [validation record](hk-ipo-monitor/references/validation-v2.7.md).
 
 ### Sources and scheduling
 
