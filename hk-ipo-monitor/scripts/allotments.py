@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+import research
 from offer_parser import parse, read_pdf
 from sources import LIMIT, digest, download
 
@@ -106,18 +107,20 @@ def archive(collector, key, url, published, online):
                                   published_at=published, origin="live" if online else "local")
 
 
-def extract(deals, end, fetch, scope, documents, ocr):
-    """Only missing terms are eligible. Unresolved rows never enter offer_terms."""
+def extract(deals, end, fetch, scope, documents, ocr, metrics=None, prospectuses=None):
+    """Research rechecks existing terms. Only missing terms qualify for promotion."""
     start = end.replace(day=1, month=1 if scope=="ytd" else end.month)
     search = Search(fetch, start, end)
     out = []
     for row in deals:
         stamp, code, _, board, typ, px, n = row[:7]
         day = date.fromisoformat(stamp)
-        if typ != "ipo" or n or not px or day < start:
+        if typ != "ipo" or (n and metrics is None) or not px or day < start:
             continue
         record = dict(date=stamp,code=code,price=str(px),status="REVIEW_REQUIRED")
-        out.append(record)
+        if not n:
+            out.append(record)
+        text=""
         try:
             paths = (list(local_documents(documents,code,board,day)) if documents is not None
                      else search.matches(board,code,day))
@@ -150,10 +153,17 @@ def extract(deals, end, fetch, scope, documents, ocr):
             record.update(result)
             if result.get("page"):
                 record["url"] = url+"#page="+str(result["page"])
-            if result["status"] == "VERIFIED":
+            if n and result["status"]=="VERIFIED" and result["units"]!=n:
+                record.update(status="REVIEW_REQUIRED",reason="stored and published offer units differ")
+            if not n and result["status"] == "VERIFIED":
                 row[6:9] = [result["units"], result["units"]*px, record["url"]]
         except (OSError,subprocess.SubprocessError,ValueError,KeyError,TypeError,AttributeError) as exc:
             record.update(status="FAILED",reason=str(exc))
+        finally:
+            if metrics is not None:
+                def load():
+                    return research.prospectus(prospectuses,fetch,record)
+                metrics.append(research.analyse(text,record,load if prospectuses else None))
     return out
 
 

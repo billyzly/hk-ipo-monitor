@@ -88,6 +88,9 @@ def check(folder, meta=None, quiet=False):
                         and item["source"] in meta["sources"], "Bad PDF approval")
             else:
                 require(not deal["units"], "Unverified units imported")
+    if "research" in meta:
+        import research
+        research.validate(folder,meta,a)
     if not quiet:
         print("Reconciled",len(a),"listings,",len(s),"seats,",len(r),"sponsors,",len(h),"closes")
         print("Open items:",len(meta["issues"]))

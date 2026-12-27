@@ -170,12 +170,13 @@ def save(db, meta, raw, deals, seats, series, evidence=()):
 
 
 def restore(db, run, dest):
-    rows = db.execute("""SELECT name,body FROM source_documents JOIN objects USING(sha256)
-                         WHERE run_id=?""", (run,)).fetchall()
-    if not rows:
+    if not db.execute("SELECT 1 FROM source_documents WHERE run_id=?", (run,)).fetchone():
         raise ValueError("no stored sources for run")
     dest.mkdir(parents=True, exist_ok=False)
     meta = json.loads(db.execute("SELECT manifest FROM runs WHERE id=?", (run,)).fetchone()[0])
+    # Stream large prospectuses one at a time, independent of report length.
+    rows = db.execute("""SELECT name,body FROM source_documents JOIN objects USING(sha256)
+                         WHERE run_id=?""", (run,))
     for key, body in rows:
         if key not in meta["sources"] or "/" in key or "\\" in key:
             raise ValueError("unexpected source key")

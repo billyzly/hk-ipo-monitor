@@ -18,6 +18,13 @@ def facts(files):
         deals[row["date"], row["code"]]["sponsors"].append(row["sponsor"])
     for item in deals.values():
         item["sponsors"].sort()
+    if "research.csv" in files:
+        for r in rows("research"):
+            deals[r["date"],r["code"]]["research"]={k:r[k] for k in
+                ("public_x","international_x","issued","low_hkd","high_hkd","cornerstone_units")}
+        for r in rows("cornerstones"):
+            facts=deals[r["date"],r["code"]]["research"]
+            facts.setdefault("investors",[]).append([r["name"],r["units"]])
     index = {r["date"]:r["close"] for r in rows("hsahp")}
     return deals, index
 
@@ -50,6 +57,9 @@ def compare(before, after):
         else:
             kind = "revised"
         x, y = left.get(key, {}), right.get(key, {})
+        if x and y and not ("research" in x and "research" in y):
+            x.pop("research",None)
+            y.pop("research",None)
         delta = {field:[x.get(field),y.get(field)] for field in sorted(x.keys() | y.keys())
                  if x.get(field) != y.get(field)}
         if delta:

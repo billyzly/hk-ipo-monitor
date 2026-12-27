@@ -23,6 +23,7 @@ import allotments
 import league
 import gem_archive
 import history
+import research
 
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
@@ -217,6 +218,7 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
         seats = [r for r in seats if tuple(r[:2]) not in duplicates]
     reused = storage.provenance(db, deals)
     evidence = []
+    metrics = offers.get("metrics") if offers else None
     # Older-year gaps invalidate rolling ranks but do not prevent current-year
     # PDF diagnostics. A failed run never promotes evidence to reusable facts.
     if offers and end.year not in failed_years:
@@ -225,6 +227,11 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
             if entry["status"] == "FAILED":
                 problem("PARTIAL", entry["code"], entry["reason"])
     allotments.write_review(out, evidence)
+    if metrics is not None:
+        research.write(out,metrics,dump)
+        for r in metrics:
+            if r["status"]!="RECONCILED" or r.get("name_status"):
+                problem("PARTIAL",r["code"],r["reason"] or "verify cornerstone investor names")
     for day, code, _, _, typ, _, n, *_ in deals:
         if typ == "ipo" and not n and day >= str(ytd):
             problem("PARTIAL", f"{day} {code}", "verify offer units before greenshoe")
@@ -261,12 +268,14 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers):
     for name, rows in tables.items():
         dump(out/(name+".csv"), league.SCHEMAS[name], rows)
     state = outcome(problems)
-    meta = dict(version="2.2", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
+    meta = dict(version="2.3", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
                 extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
                 issues=[p["source"]+": "+p["message"] for p in problems], problems=problems,
                 sources=sources, notes=fetch.notes, unconfirmed_years=sorted(blocked))
+    if metrics is not None:
+        meta.update(research_scope=offers["scope"],research=research.coverage(metrics))
     if meta["exit_code"] < 3 or evidence:
         try:
             check(out, meta, quiet=True)
@@ -308,11 +317,19 @@ def main(argv=None):
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--month-end-only", action="store_true")
     parser.add_argument("--max-bytes", type=int, default=LIMIT)
+    parser.add_argument("--research", choices=["month","ytd"],help="Extract demand, valuation and cornerstone terms")
+    parser.add_argument("--prospectuses", type=Path,help="Optional folder with index.csv and CODE.pdf")
     parser.add_argument("--allotments", choices=["month","ytd"], help="Resolve missing offer sizes")
     parser.add_argument("--documents", type=Path, help="Directory of CODE-HKEXID_c.pdf files")
     parser.add_argument("--fetch-pdfs", action="store_true", help="Allow live PDF lookup with cached board reports")
     parser.add_argument("--ocr", default="auto", help="auto, off or Tesseract language codes")
     args = parser.parse_args(argv)
+    if args.research:
+        if args.action not in ("update","backfill") or (args.allotments and args.allotments!=args.research):
+            parser.error("research requires update/backfill and a single scope")
+        args.allotments=args.research
+    if args.prospectuses and (not args.research or not (args.prospectuses/"index.csv").is_file()):
+        parser.error("--prospectuses requires --research and index.csv")
     if args.known_at and args.action != "pit":
         parser.error("use pit for a knowledge cutoff")
     if args.action in ("pit","diff","snapshots"):
@@ -389,6 +406,8 @@ def main(argv=None):
     while current <= finish:
         dest = root if args.action == "update" else root / current.strftime("%Y-%m")
         end = args.as_of or min(last(current), today)
+        if args.research:
+            offers.update(metrics=[],prospectuses=args.prospectuses)
         print("Output", dest)
         meta = run(end, args.cache or dest/"raw", dest, args.offline,
                    args.prior if current == begin else None, args.db, args.max_bytes, batch, offers)

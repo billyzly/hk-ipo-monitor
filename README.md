@@ -10,7 +10,7 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-**v2.2 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。行业分类、发行市值、排队、备案、基石、认购倍数及上市后表现仍需代理或人工补齐。[配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
+**v2.3 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。投资者名称须核对，行业分类、排队、备案及上市后表现仍需代理或人工补齐。[配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
 
 ## 公开月报样例
 
@@ -114,7 +114,7 @@ PY
 
 ## 快速运行
 
-v2.2 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
+v2.3 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
 python3 -m unittest discover -s tests -b
@@ -177,6 +177,25 @@ python3 "$D/check.py" "$OUT-reviewed"
 ```
 
 已有核准 Excel 可改用 `python3 -m hkipo import-excel --file verified.xlsx`，或在采集时加 `--prior verified.xlsx`。按表头识别上市日、代码、发行价、发售单位数和公告链接，兼容同页多表及旧版 W、AK、K 列布局。导入只信任使用者已复核的输入，程序检查链接和匹配键，不能替代公告原文审核。重复导入相同数量会复用，数量冲突时整批回滚。如须更正已有股数，用已核 CSV 增加 previous_units 和 reason 两列，填写旧股数和原因。运行 `python3 -m hkipo amend-csv --file corrected.csv` 追加更正，再重新采集。仅适用于上市日、代码、价格不变的股数更正。同批有旧值不符、重复行、未审核行或无实际更改时整批回滚。
+
+### 认购、定价与基石获配
+
+```bash
+python3 -m hkipo update --month 2026-11 --research month --out runs/nov-research
+python3 hk-ipo-monitor/scripts/check.py runs/nov-research
+```
+
+`--research month` 检查当月核心 IPO，`--research ytd` 覆盖年内。该选项包含配发核查并重读已有股数的公告，旧股数与新公告不一致时不覆盖原值，相关研究字段转人工。单用 `--allotments` 仍只补股数。支持 `--documents` 及离线缓存。当前主要覆盖繁体中文配发结果的标准摘要，英文仅支持部分标签。OCR 或未通过发行条款核验的记录不自动填入研究值。
+
+公告仅给上限或未列区间时，可加 `--prospectuses DIR`，该目录应含以五位代码命名的可信招股书 PDF 和 UTF-8 的 index.csv。每行填写上市日 date、五位股票代码 code、披露易原始链接 url。仅用本地原件前 5 页核对代码、港元区间与已知价格。招股书来源由使用者提供。只有上限时保留上限，固定价和仅有上限均不推算定价位置。
+
+| 文件 | 如何使用 |
+|---|---|
+| research.csv | public_x 和 international_x 为公告披露的认购倍数，未扣减 1。market_cap_hkd 为上市时已发行总股数乘以发行价。position 为发行价在区间内的位置，0 代表下限，1 代表上限 |
+| cornerstones.csv | 逐行列出投资者名称候选、实际获配股数、按发行价计算的港元金额、占绿鞋前发售股数比例、公告页码和链接 |
+| research.json | 字段原文、页码、错误原因及分项证据，band_source 对应 manifest 中的招股书。各结果文件一同冻结，可用 pit 回读 |
+
+`TOTAL_MATCHED` 表示明细与公告总计对平，`ROW_SUM_REVIEW` 表示缺少公告总计、各行获配比例可核对，仍须人工确认。两种情况的主体名称均须复核。不将非基石国际配售、禁售承诺或认购意向计入实际获配。未识别基石表时留空，不能推断为零。对无法对平的表，保留差异原因，不输出未经核准的金额。名称待核或字段不全时批次返回 2。详见[逐字段验收记录](hk-ipo-monitor/references/validation-v2.3.md)。
 
 ### 跨月回填与快照
 
@@ -254,6 +273,8 @@ Run from the repository root with Python 3.10+ and curl. Allotment verification 
 4. **Report.** Install the complete [skill directory](hk-ipo-monitor) in a compatible client. Ask the agent to verify the target month, reconcile the sponsor tables and deliver a PDF and a workbook with links. If evidence is incomplete, label the results provisional and list the gaps.
 
 Use `snapshots` to list frozen runs. Query `pit --as-of YYYY-MM-DD --known-at TIMESTAMP --out DIR` with a timezone-aware cutoff. Only versions actually captured by then qualify. Backfilling today does not establish historical availability. See changes.md and changes.json for differences.
+
+Add `--research month` or `--research ytd` for reported subscription multiples, pricing, market capitalisation and cornerstone allocations. Missing tables remain blank. Reconcile investor identities manually. Optional local prospectus PDFs require `--prospectuses DIR` and a source index.
 
 ### Sources and scheduling
 

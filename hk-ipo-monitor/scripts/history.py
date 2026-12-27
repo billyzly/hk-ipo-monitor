@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import changes
+import research
 from check import check
 
 EXPORTS = ("listings.csv", "sponsors.csv", "excluded.csv", "hsahp.csv", "review.csv",
@@ -34,6 +35,10 @@ def fingerprint(meta):
     return sha(json.dumps(meta,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode())
 
 
+def exports(meta):
+    return EXPORTS + (research.EXPORTS if "research" in meta else ())
+
+
 def read(db, run):
     row = db.execute("""SELECT manifest, digest, available_at, s.as_of, revision
                          FROM snapshots s JOIN runs r ON r.id=s.run_id WHERE run_id=?""",(run,)).fetchone()
@@ -43,7 +48,7 @@ def read(db, run):
     if (fingerprint(meta),meta["available_at"],meta["as_of"],meta["revision"],meta["run_id"]) != (*row[1:],run):
         raise ValueError("snapshot manifest integrity error")
     files = dict(db.execute("SELECT name, body FROM snapshot_files WHERE run_id=?", (run,)))
-    if set(files) != set(EXPORTS + DELTA) or {n:sha(body) for n,body in files.items()} != meta["exports"]:
+    if set(files) != set(exports(meta) + DELTA) or {n:sha(body) for n,body in files.items()} != meta["exports"]:
         raise ValueError("snapshot export integrity error")
     return meta, files
 
@@ -55,7 +60,7 @@ def prepare(db, meta, folder):
                         ORDER BY as_of DESC, revision DESC LIMIT 1""", (day,)).fetchone()
     before = read(db, row[0]) if row else None
     revision = before[0]["revision"]+1 if before and before[0]["as_of"] == day else 1
-    files = {name:(folder/name).read_bytes() for name in EXPORTS}
+    files = {name:(folder/name).read_bytes() for name in exports(meta)}
     report = changes.compare(before, (meta,files))
     changes.write(folder, report)
     files.update({name:(folder/name).read_bytes() for name in DELTA})
