@@ -49,7 +49,9 @@ class Search:
         self.cache = {}
 
     def index(self, board, start, end, title):
-        key = f"index-{board}-{start}-{end}-{'title' if title else 'day'}.json"
+        label = {"全球發售":"global","股份發售":"shares","招股章程":"prospectus"}.get(
+            title, "title" if title else "day")
+        key = f"index-{board}-{start}-{end}-{label}.json"
         if key not in self.cache:
             params = dict(sortDir=0, sortByOptions="DateTime", category=0,
                           market="GEM" if board=="GEM" else "SEHK", stockId=-1, documentType=-1,
@@ -66,7 +68,12 @@ class Search:
                 mid = start + (end-start)//2
                 docs = self.index(board,start,mid,title)+self.index(board,mid+timedelta(days=1),end,title)
             else:
-                docs = json.loads(payload["result"]) or []
+                raw = payload["result"]
+                docs = json.loads(raw) if isinstance(raw,str) else raw
+                if docs is None:
+                    docs = []
+                if not isinstance(docs,list):
+                    raise ValueError("invalid HKEX index result")
             self.cache[key] = docs
         return self.cache[key]
 

@@ -26,6 +26,7 @@ import history
 import research
 import aftermarket
 import pipeline
+import profiles
 
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
@@ -111,15 +112,15 @@ def sponsor_names(raw, english, day, code):
     return names, evidence
 
 
-def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None, market=None, track=None):
+def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None, market=None, track=None, profile=None):
     out.mkdir(parents=True, exist_ok=True)
     if (out/"manifest.json").exists() or (out/"raw").exists():
         raise ValueError("choose a new output directory")
     with closing(storage.connect(db_path or out/".hkipo"/"monitor.sqlite3")) as db:
-        return collect(end, cache, out, offline, prior, db, limit, batch, offers, market, track)
+        return collect(end, cache, out, offline, prior, db, limit, batch, offers, market, track, profile)
 
 
-def collect(end, cache, out, offline, prior, db, limit, batch, offers, market, track):
+def collect(end, cache, out, offline, prior, db, limit, batch, offers, market, track, profile):
     start, ytd = month(end, -23), date(end.year, 1, 1)
     problems, seats, deals, excluded = [], [], [], []
     blocked, failed_years = set(), set()
@@ -279,13 +280,20 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers, market, t
         flag = pipeline.severity(tracker)
         if flag:
             problem(flag,"pipeline",f"see pipeline_issues.csv: {tracker['issues']}")
+    if profile:
+        breakdown = profiles.collect(out,fetch,end,metrics,end.year in blocked,**profile)
+        flag = profiles.severity(breakdown)
+        if flag:
+            problem(flag,"profiles",f"see profile_issues.csv and sector_status: {breakdown['issues']}")
     state = outcome(problems)
-    meta = dict(version="2.5", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
+    meta = dict(version="2.6", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
                 extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
                 issues=[p["source"]+": "+p["message"] for p in problems], problems=problems,
                 sources=sources, notes=fetch.notes, unconfirmed_years=sorted(blocked))
+    if profile:
+        meta["profiles"] = breakdown
     if track:
         meta["pipeline"] = tracker
     if market:
@@ -345,7 +353,16 @@ def main(argv=None):
     parser.add_argument("--pipeline",metavar="month|recent|ytd|YYYY-MM",
                         help="Collect application documents, monthly queue and CSRC notices")
     parser.add_argument("--fetch-pipeline",action="store_true",help="Fetch pipeline inputs with offline board reports")
+    parser.add_argument("--profiles",choices=["month","ytd"],help="Classify core IPOs and rank issuer advisers")
+    parser.add_argument("--sector-review",type=Path,help="Reviewed sector CSV for a single update")
+    parser.add_argument("--fetch-profiles",action="store_true",help="Allow live prospectus search with cached boards")
     args = parser.parse_args(argv)
+    if args.profiles and args.action not in ("update","backfill"):
+        parser.error("--profiles requires update or backfill")
+    if args.fetch_profiles and not (args.profiles and args.offline and not args.prospectuses):
+        parser.error("--fetch-profiles requires --offline --profiles without --prospectuses")
+    if args.sector_review and not (args.profiles and args.action=="update" and args.sector_review.is_file()):
+        parser.error("--sector-review requires update --profiles and a reviewed file")
     if args.pipeline is not None and (not args.pipeline or args.action not in ("update","backfill")):
         parser.error("--pipeline requires update or backfill and a scope")
     if args.fetch_pipeline and not (args.pipeline and args.offline):
@@ -358,8 +375,8 @@ def main(argv=None):
         if args.action not in ("update","backfill") or (args.allotments and args.allotments!=args.research):
             parser.error("research requires update/backfill and a single scope")
         args.allotments=args.research
-    if args.prospectuses and (not args.research or not (args.prospectuses/"index.csv").is_file()):
-        parser.error("--prospectuses requires --research and index.csv")
+    if args.prospectuses and (not (args.research or args.profiles) or not (args.prospectuses/"index.csv").is_file()):
+        parser.error("--prospectuses requires --research or --profiles and index.csv")
     if args.known_at and args.action != "pit":
         parser.error("use pit for a knowledge cutoff")
     if args.action in ("pit","diff","snapshots"):
@@ -458,9 +475,12 @@ def main(argv=None):
             if not month(current,-23)<=first<=current:
                 parser.error("pipeline start outside the 24-month window")
             track = dict(start=first,live=args.fetch_pipeline)
+        profile = None
+        if args.profiles:
+            profile = dict(scope=args.profiles,books=args.prospectuses,live=args.fetch_profiles,review=args.sector_review)
         print("Output", dest)
         meta = run(end, args.cache or dest/"raw", dest, args.offline,
-                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers, market, track)
+                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers, market, track, profile)
         code = max(code, meta["exit_code"])
         if code >= 3:
             break

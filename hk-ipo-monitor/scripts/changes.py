@@ -28,6 +28,10 @@ def facts(files):
     if "market_returns.csv" in files:
         for r in rows("market_returns"):
             deals[r["date"],r["code"]]["aftermarket"] = {k:v for k,v in r.items() if k.startswith("d") and k!="date"}
+    if "profiles.csv" in files:
+        for r in rows("profiles"):
+            deals[r["date"],r["code"]]["profiles"] = {k:r[k] for k in
+                ("sector","sector_status","accountant","prc_law","hk_law","consultant")}
     index = {r["date"]:r["close"] for r in rows("hsahp")}
     return deals, index
 
@@ -104,7 +108,7 @@ def compare(before, after):
         else:
             kind = "revised"
         x, y = left.get(key, {}), right.get(key, {})
-        for field in ("research","aftermarket"):
+        for field in ("research","aftermarket","profiles"):
             if x and y and not (field in x and field in y):
                 x.pop(field,None)
                 y.pop(field,None)

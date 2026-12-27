@@ -10,7 +10,7 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-**v2.5 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。可按上市月追踪前 20 个成交日，计算回报、破发率、换手率与相对恒指表现。可跟踪公开申请、重递候选、聆讯后资料集、月末在审及获批待上市存量和赴港备案。行业分类、跨名称主体匹配及文件缺口仍需人工核查。[配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
+**v2.6 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。可按上市月追踪前 20 个成交日，计算回报、破发率、换手率与相对恒指表现。可跟踪公开申请、重递候选、聆讯后资料集、月末在审及获批待上市存量和赴港备案。新增行业建议、行业募资及发行市值汇总和四类中介排名。行业归属、跨名称主体匹配及文件缺口仍需人工复核。[行业与中介验收](hk-ipo-monitor/references/validation-v2.6.md) · [配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
 
 ## 公开月报样例
 
@@ -114,7 +114,7 @@ PY
 
 ## 快速运行
 
-v2.5 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
+v2.6 使用 Python 3.10+ 标准库、SQLite 和 curl。解析配发公告与招股书需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
 python3 -m unittest discover -s tests -b
@@ -236,6 +236,27 @@ python3 hk-ipo-monitor/scripts/check.py runs/nov-pipeline
 
 `FIRST_SEEN` 表示所查年份内首次看到这一名称的申请。相同规范化全名出现新申请号列作 `REFILE_CANDIDATE`，同号修订单列。PHIP 登载日说明已观察到原则批准的公开证据，实际聆讯日需要单独查证。状态取索引生成日，不能从申请日机械推算失效日期。用今天的索引回填旧月份时，晚于截止日的状态显示 `UNKNOWN_AS_OF`。历史回测应用 `pit` 读取当时已冻结的版本。详见[申请及备案验收](hk-ipo-monitor/references/validation-v2.5.md)。
 
+### 行业与发行人中介
+
+```bash
+python3 -m hkipo update --month 2026-11 --profiles month --out runs/profiles-202611
+python3 -m hkipo update --month 2026-11 --profiles ytd --research ytd \
+  --prospectuses books --documents allotments --out runs/profiles-ytd-202611
+```
+
+第一条命令从披露易检索招股书。第二条使用本地原件，同时输出当月和年内数据。招股书目录需包含 `index.csv`（`date,code,url`，上市日、五位代码、披露易链接）及对应的五位代码 PDF，如 `00123.pdf`。线上仅支持直接 PDF，分卷网页需手动备好本地 PDF。离线可复用已索引的招股书，需联网补查时用 `--offline --fetch-profiles` 并指定年表缓存，不能同时传入本地招股书目录。
+
+| 文件 | 如何使用 |
+| --- | --- |
+| profiles.csv | 每宗核心 IPO 一行。核对行业、状态、原建议、金额、中介和证据页。 |
+| industry_summary.csv | 分行业复算家数、募资额与发行市值。`*_n` 为行业内有效宗数。`*_sample_share` 仅覆盖有值样本。全量占比留空时不得当作市场份额。 |
+| adviser_mandates.csv | 核对机构原文、角色标题、招股书页码或港交所年表单元格。 |
+| adviser_rank_core_ipo.csv | 分角色按宗数排名，分别列出已识别样本和全部核心 IPO 两个分母。 |
+| profile_evidence.json | 保存原件摘要值、概要片段及参与各方章节，供重算及快照核验。 |
+| profile_issues.csv | 查阅原件错误、未知机构、未分类和金额缺口。另查明细中的 `SUGGESTED`。 |
+
+单次 `update` 可加 `--sector-review reviewed.csv`。列名为 `date,code,sector,reason,reviewer,url`，其中行业取自[分类字典](hk-ipo-monitor/references/profile_rules.json)，附判断理由、复核人和 HTTPS 证据链接。保留原建议，拒绝重复及范围外记录。离线使用带复核记录的快照时会复用该记录。只要仍有建议待审或字段缺失，就返回 2。非空样本的招股书全部读取失败时返回 3。详见[验证样本与局限](hk-ipo-monitor/references/validation-v2.6.md)。
+
 ### 跨月回填与快照
 
 ```bash
@@ -304,7 +325,7 @@ The project combines a **standalone Python collector** with a **research agent s
 
 ### Getting started
 
-Run from the repository root with Python 3.10+ and curl. Allotment verification uses Poppler. Optional Tesseract OCR always requires review. See the [quick start](#快速运行) for examples.
+Run from the repository root with Python 3.10+ and curl. Allotment and prospectus parsing use Poppler. Optional Tesseract OCR always requires review. See the [quick start](#快速运行) for examples.
 
 1. **Collect.** Run `python3 -m hkipo update --month 2026-11` without a workbook. SQLite stores input bytes by content hash and facts by run. Read the manifest before citing any totals. The seat-count file is now `sponsor_rank_all_mandates.csv`.
 2. **Review.** Add `--allotments month` or `--allotments ytd` to check missing terms. Check unresolved items and amendments against filings. Import reviewed rows via `import-csv --file reviewed.csv` or `import-excel --file verified.xlsx`. Run update again with the same database and a fresh output folder.
@@ -318,6 +339,8 @@ Add `--research month` or `--research ytd` for reported subscription multiples, 
 Use `--aftermarket recent` to refresh the current and previous listing cohorts. D1, D5 and D20 count traded sessions. A missing quotation blocks later ordinals until resolved. Monthly summaries separate valid observations from pending and blocked deals. The matched subset requires multiple sources to agree on that session’s unadjusted close and share volume. The optional turnover ratio requires issued shares from the same research run.
 
 Use `--pipeline recent` to collect three months of application proofs, post-hearing information packs, official HKEX queue figures and CSRC disclosures. First appearances and possible refilings are based on the available name history. The queue comes from the official monthly report. CSRC flows use publication dates, with signature dates reported separately. Later application statuses are withheld on historical backfills.
+
+Use `--profiles month` or `--profiles ytd` for sector suggestions, issuer counsel by jurisdiction, reporting accountants and industry consultants. Add `--research` with the same scope for market capitalisation. Review suggestions before publication. The sector tables distinguish observed amounts from full coverage. The [validation notes](hk-ipo-monitor/references/validation-v2.6.md) describe the labelled sample and exceptions.
 
 ### Sources and scheduling
 
