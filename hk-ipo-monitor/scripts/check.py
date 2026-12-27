@@ -94,6 +94,9 @@ def check(folder, meta=None, quiet=False):
     if "aftermarket" in meta:
         import aftermarket
         aftermarket.validate(folder,meta)
+    if "pipeline" in meta:
+        import pipeline
+        pipeline.validate(folder,meta)
     if not quiet:
         print("Reconciled",len(a),"listings,",len(s),"seats,",len(r),"sponsors,",len(h),"closes")
         print("Open items:",len(meta["issues"]))

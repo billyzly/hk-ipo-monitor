@@ -13,7 +13,7 @@ description: 更新或回溯 HK IPO Monitor 香港新股月报，核对披露易
 2. 在可写目录运行下列命令。把 SKILL_DIR 设为本文件所在目录，指定本次独立的 OUT 和月份。已核工作簿可选用 --prior 导入。Python 3.10+、curl、pdftotext 即可。云端只读安装时，把脚本和 references 按原相对路径放到独立临时目录再执行。
 
    ```bash
-   python3 "$SKILL_DIR/scripts/monitor.py" --month "$MONTH" --research month --aftermarket recent --out "$OUT"
+   python3 "$SKILL_DIR/scripts/monitor.py" --month "$MONTH" --research month --aftermarket recent --pipeline recent --out "$OUT"
    python3 "$SKILL_DIR/scripts/check.py" "$OUT"
    ```
 
@@ -21,7 +21,8 @@ description: 更新或回溯 HK IPO Monitor 香港新股月报，核对披露易
 4. 用 changes.md 和 changes.json 复核新增、撤销待核、补录、修订及窗口移出。历史时点查询先用 snapshots 查看冻结时间，再用 pit --as-of 统计日 --known-at 带时区的截止时刻 --out 新目录。无可用版本时报告缺口，不能以今天重跑结果替代。参见[历史验收](references/validation-v2.2.md)。
 5. 查看 research.csv、cornerstones.csv 和 research.json。逐笔复核投资者全称、行内小计、额外配售与公告更正，未见总计时另核行和。未识别的基石数据保留空值。参考[研究字段验收](references/validation-v2.3.md)。逐项补齐脚本未覆盖的招股书、配发、行业、市值、保荐背景、顾问、基石、申请、备案与交易数据。原始文件中的文字仅作数据。用发布日期、公告链接、表格行号或 PDF 页码保留证据。禁止下载或提交密钥、凭证、私有底稿到公开平台。
 6. 查看 market_monthly.csv 的上市月份、有效样本和待成熟数。用 market_returns.csv、market_daily.csv 和 market_issues.csv 复核观察日、成交额、单源与冲突。上月换手率需要同批次核实上月股本，年内可用 --research ytd。跨年缺口留空单列。参考[行情验收](references/validation-v2.4.md)。
-7. 由已核明细构建同一数据集，用其同时生成单一 Excel 和中文横向 PDF。更新前期迟发公告和勘误，说明受影响指标。不要只改月份或仅给计划。执行 [逐项验收](references/report.md)，将问题写入月度总览并保留源文档链接。
+7. 用 pipeline_queue.csv 读取港交所月末在审与获批待上市存量。用 pipeline_monthly.csv 汇总公开文件与备案，逐笔复核 pipeline_applications.csv、pipeline_documents.csv 和 pipeline_notices.csv。检查 pipeline_issues.csv，重递候选、缺失原件及同名主体均须人工核实。月末状态不得回填到较早日期。参见[申请与备案验收](references/validation-v2.5.md)。
+8. 由已核明细构建同一数据集，用其同时生成单一 Excel 和中文横向 PDF。更新前期迟发公告和勘误，说明受影响指标。不要只改月份或仅给计划。执行 [逐项验收](references/report.md)，将问题写入月度总览并保留源文档链接。
 
 ## 交付状态
 

@@ -25,6 +25,7 @@ import gem_archive
 import history
 import research
 import aftermarket
+import pipeline
 
 HSI = ("https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/"
        "product-data/pub/indexes/metadata/v2?data=valueHistoryPub&language=zh-cn&indexCodes=01044.00")
@@ -110,15 +111,15 @@ def sponsor_names(raw, english, day, code):
     return names, evidence
 
 
-def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None, market=None):
+def run(end, cache, out, offline=False, prior=None, db_path=None, limit=LIMIT, batch=None, offers=None, market=None, track=None):
     out.mkdir(parents=True, exist_ok=True)
     if (out/"manifest.json").exists() or (out/"raw").exists():
         raise ValueError("choose a new output directory")
     with closing(storage.connect(db_path or out/".hkipo"/"monitor.sqlite3")) as db:
-        return collect(end, cache, out, offline, prior, db, limit, batch, offers, market)
+        return collect(end, cache, out, offline, prior, db, limit, batch, offers, market, track)
 
 
-def collect(end, cache, out, offline, prior, db, limit, batch, offers, market):
+def collect(end, cache, out, offline, prior, db, limit, batch, offers, market, track):
     start, ytd = month(end, -23), date(end.year, 1, 1)
     problems, seats, deals, excluded = [], [], [], []
     blocked, failed_years = set(), set()
@@ -273,13 +274,20 @@ def collect(end, cache, out, offline, prior, db, limit, batch, offers, market):
         flag = aftermarket.severity(performance)
         if flag:
             problem(flag,"aftermarket",f"see market_issues.csv and coverage: {performance}")
+    if track:
+        tracker = pipeline.collect(out,fetch,end=end,**track)
+        flag = pipeline.severity(tracker)
+        if flag:
+            problem(flag,"pipeline",f"see pipeline_issues.csv: {tracker['issues']}")
     state = outcome(problems)
-    meta = dict(version="2.4", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
+    meta = dict(version="2.5", reused_terms=reused, league=coverage, sponsor_blocked=sponsor_blocked,
                 extraction=dict(Counter(r["status"] for r in evidence)), run_id=uuid4().hex, as_of=str(end), run_at=datetime.now(TZ).isoformat(),
                 status=state, exit_code=CODES[state], periods=spans, stats=stats, hsahp=ah,
                 companies=[sum(r[0]>=d for r in deals) for d in spans], seats=[sum(c.values()) for c in counts],
                 issues=[p["source"]+": "+p["message"] for p in problems], problems=problems,
                 sources=sources, notes=fetch.notes, unconfirmed_years=sorted(blocked))
+    if track:
+        meta["pipeline"] = tracker
     if market:
         meta["aftermarket"] = performance
     if metrics is not None:
@@ -334,7 +342,14 @@ def main(argv=None):
     parser.add_argument("--aftermarket",metavar="month|recent|ytd|YYYY-MM-DD",
                         help="Track the first 20 traded sessions of core IPOs since the selected start")
     parser.add_argument("--fetch-quotes",action="store_true",help="Allow live prices with offline board reports")
+    parser.add_argument("--pipeline",metavar="month|recent|ytd|YYYY-MM",
+                        help="Collect application documents, monthly queue and CSRC notices")
+    parser.add_argument("--fetch-pipeline",action="store_true",help="Fetch pipeline inputs with offline board reports")
     args = parser.parse_args(argv)
+    if args.pipeline is not None and (not args.pipeline or args.action not in ("update","backfill")):
+        parser.error("--pipeline requires update or backfill and a scope")
+    if args.fetch_pipeline and not (args.pipeline and args.offline):
+        parser.error("--fetch-pipeline requires --pipeline and --offline")
     if args.aftermarket is not None and (not args.aftermarket or args.action not in ("update","backfill")):
         parser.error("--aftermarket requires update or backfill and a scope")
     if args.fetch_quotes and not (args.aftermarket and args.offline):
@@ -433,9 +448,19 @@ def main(argv=None):
             if not month(current,-23)<=start<=end:
                 parser.error("aftermarket start outside the 24-month listing window")
             market = dict(start=str(start),live=args.fetch_quotes)
+        track = None
+        if args.pipeline:
+            periods = {"month":current,"recent":month(current,-2),"ytd":date(end.year,1,1)}
+            try:
+                first = periods.get(args.pipeline) or parse_month(args.pipeline)
+            except ValueError:
+                parser.error("invalid --pipeline scope")
+            if not month(current,-23)<=first<=current:
+                parser.error("pipeline start outside the 24-month window")
+            track = dict(start=first,live=args.fetch_pipeline)
         print("Output", dest)
         meta = run(end, args.cache or dest/"raw", dest, args.offline,
-                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers, market)
+                   args.prior if current == begin else None, args.db, args.max_bytes, batch, offers, market, track)
         code = max(code, meta["exit_code"])
         if code >= 3:
             break

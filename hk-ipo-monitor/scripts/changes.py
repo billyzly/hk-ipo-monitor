@@ -32,6 +32,50 @@ def facts(files):
     return deals, index
 
 
+def pipeline_changes(old,prior,new,files):
+    """Compare shared coverage. A missing document does not prove withdrawal."""
+    if "pipeline" not in old or "pipeline" not in new:
+        return
+    start = max(m["pipeline"]["start"] for m in (old,new))
+
+    def read(bundle,kind):
+        data = bundle["pipeline_"+kind+".csv"].decode("utf-8-sig")
+        return csv.DictReader(io.StringIO(data))
+
+    def rows(bundle):
+        result = {}
+        for r in read(bundle,"applications"):
+            if r["status"]!="UNKNOWN_AS_OF":
+                result["status",r["board"]+"-"+r["application_id"]] = (
+                    r["status_observed"],{k:r[k] for k in ("issuer","status")})
+        for r in read(bundle,"documents"):
+            if r["day"]>=start:
+                key = (r["kind"],r["board"]+"-"+r["application_id"]+"-"+r["day"])
+                result.setdefault(key,(r["day"],{"documents":[]}))[1]["documents"].append(r["label"]+" "+r["url"])
+        for r in read(bundle,"notices"):
+            if r["published"]>=start:
+                result["notice",r["notice_id"]] = (r["published"],{k:r[k] for k in
+                    ("issuer","category","signed","published","url")})
+        for r in read(bundle,"queue"):
+            if r["month"]>=start[:7]:
+                result["queue",r["month"]] = (r["observed"] or r["month"],
+                                             {k:v for k,v in r.items() if k not in ("month","source")})
+        return result
+
+    a,b = rows(prior),rows(files)
+    for key in sorted(a.keys()|b.keys()):
+        if key[0]=="status" and (key not in a or key not in b):
+            continue
+        stamp,after = b.get(key,(new["as_of"],{}))
+        before = a.get(key,(None,{}))[1]
+        fields = {k:[before.get(k),after.get(k)] for k in sorted(before.keys()|after.keys())
+                  if before.get(k)!=after.get(k)}
+        if fields:
+            event = "pipeline_changed" if key in a and key in b else (
+                "pipeline_missing" if key in a else "pipeline_added")
+            yield dict(kind=event,date=stamp,code=":".join(key),fields=fields)
+
+
 def compare(before, after):
     new, files = after
     result = dict(base_run_id=None, run_id=new["run_id"], as_of=new["as_of"],
@@ -75,6 +119,7 @@ def compare(before, after):
         if a[day] != b[day]:
             events.append(dict(kind="index_revised", date=day, code="HSAHP",
                                fields={"close":[a[day],b[day]]}))
+    events.extend(pipeline_changes(old,prior,new,files))
     for key in sorted(old["sources"].keys() & new["sources"].keys()):
         x, y = (m["sources"][key]["sha256"] for m in (old,new))
         if x != y:
@@ -83,7 +128,8 @@ def compare(before, after):
     return result
 
 
-NAMES = {"added":"新增","late_addition":"补录","revised":"修订","index_revised":"指数修订",
+NAMES = {"pipeline_changed":"申请或备案更新","pipeline_missing":"文件缺失待核","pipeline_added":"申请或备案新增",
+         "added":"新增","late_addition":"补录","revised":"修订","index_revised":"指数修订",
          "removal_pending":"撤销待核","coverage_gap":"来源覆盖待核","window_exit":"窗口移出"}
 
 

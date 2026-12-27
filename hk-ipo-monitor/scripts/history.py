@@ -8,6 +8,7 @@ from pathlib import Path
 import changes
 import research
 import aftermarket
+import pipeline
 from check import check
 
 EXPORTS = ("listings.csv", "sponsors.csv", "excluded.csv", "hsahp.csv", "review.csv",
@@ -38,7 +39,8 @@ def fingerprint(meta):
 
 def exports(meta):
     return (EXPORTS + (research.EXPORTS if "research" in meta else ())
-            + (aftermarket.EXPORTS if "aftermarket" in meta else ()))
+            + (aftermarket.EXPORTS if "aftermarket" in meta else ())
+            + (pipeline.EXPORTS if "pipeline" in meta else ()))
 
 
 def read(db, run):

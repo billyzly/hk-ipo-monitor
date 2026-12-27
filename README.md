@@ -10,7 +10,7 @@ Track Hong Kong IPO proceeds, sponsor mandates and the AH premium from public fi
 
 **HK IPO Monitor** 是面向股权资本市场（ECM）研究的开源工具，按月跟踪香港主板及 GEM 的新股发行、保荐机构市场份额和上市后表现。项目以单笔上市交易为分析单位，将发行条款、保荐人、认购情况与交易行情关联起来，支持从市场汇总数据追溯至发行人公告。
 
-**v2.4 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。可按上市月追踪前 20 个成交日，计算回报、破发率、换手率与相对恒指表现。投资者名称须核对，行业分类、排队和备案仍需代理或人工补齐。[配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
+**v2.5 自动化范围**　程序采集上市清单、全口径保荐席位和 HSAHP，可选从配发结果核准发行条款，生成核心 IPO 宗数榜、逐单分摊金额和保荐人金额榜，按期冻结 SQLite 版本并自动比较差异。可选提取发行市值、定价区间、认购倍数和基石获配。可按上市月追踪前 20 个成交日，计算回报、破发率、换手率与相对恒指表现。可跟踪公开申请、重递候选、聆讯后资料集、月末在审及获批待上市存量和赴港备案。行业分类、跨名称主体匹配及文件缺口仍需人工核查。[配发验证](hk-ipo-monitor/references/validation-v2.1.md) · [历史版本验证](hk-ipo-monitor/references/validation-v2.2.md)
 
 ## 公开月报样例
 
@@ -114,7 +114,7 @@ PY
 
 ## 快速运行
 
-v2.4 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
+v2.5 使用 Python 3.10+ 标准库、SQLite 和 curl。只有解析配发公告时才需要 Poppler 的 `pdftotext`。从仓库根目录执行下面的命令。独立安装时可用 `python3 hk-ipo-monitor/scripts/monitor.py` 代替 `python3 -m hkipo`。
 
 ```bash
 python3 -m unittest discover -s tests -b
@@ -216,6 +216,26 @@ python3 hk-ipo-monitor/scripts/check.py runs/nov-prices
 
 比例均用小数。个股采用不复权收盘价，超额回报为相对发行价的回报减去恒指从上市前一交易日收盘到观察日收盘的回报。分红、拆并股和股本变化须另核。单源、缺额、缺股本或局部冲突返回 2。全无可用行情或全部冲突时检查 3、4 等失败码。快照按实际入库时间冻结。详见[行情验收记录](hk-ipo-monitor/references/validation-v2.4.md)。
 
+### 上市申请、月末排队与证监会备案
+
+```bash
+python3 -m hkipo update --month 2026-11 --pipeline recent --out runs/nov-pipeline
+python3 hk-ipo-monitor/scripts/check.py runs/nov-pipeline
+```
+
+`--pipeline` 可选 `month`（当月）、`recent`（含当月共三个月）、`ytd` 或近 24 个月内的起始月份，例如 `2026-09`。可与 `--research`、`--aftermarket` 一起使用。默认不启用。离线复算使用 `--offline --cache 归档目录/raw`。只补采申请、月报与备案来源时另加 `--fetch-pipeline`。跨月回填需要全窗口的年度上市清单、申请索引、上月基数和备案分页。
+
+| 文件 | 内容与限制 |
+| --- | --- |
+| pipeline_applications.csv | 每个板块、申请号一行。包含起始年份前一年的对照记录。列示首次可见日、同名旧申请号、前次状态、当前状态及观察日。 |
+| pipeline_documents.csv | 申请版本（AP）、聆讯后资料集（PHIP）及修订文件。按文件登载日截断。无可用原件链接时保留索引来源。 |
+| pipeline_queue.csv | 港交所月报。主板与 GEM 的在审、获批待上市、新受理、新上市以及受理至发出聆讯文件函的营业日中位数。其他类别分列，未结束月份留空。 |
+| pipeline_notices.csv | 中国证监会通知书。按公开日入表，分列签发日、相隔日数和原文链接。区分赴港发行、介绍上市、仅全流通、其他市场与待核。 |
+| pipeline_monthly.csv | 按月核对企业、文件和备案数量。文件流量限可见样本，申请号不能替代企业数，月末存量另取官方月报。 |
+| pipeline_issues.csv | 未披露文件、缺页、来源较旧、无法判定日期及结构异常等待核项。 |
+
+`FIRST_SEEN` 表示所查年份内首次看到这一名称的申请。相同规范化全名出现新申请号列作 `REFILE_CANDIDATE`，同号修订单列。PHIP 登载日说明已观察到原则批准的公开证据，实际聆讯日需要单独查证。状态取索引生成日，不能从申请日机械推算失效日期。用今天的索引回填旧月份时，晚于截止日的状态显示 `UNKNOWN_AS_OF`。历史回测应用 `pit` 读取当时已冻结的版本。详见[申请及备案验收](hk-ipo-monitor/references/validation-v2.5.md)。
+
 ### 跨月回填与快照
 
 ```bash
@@ -296,6 +316,8 @@ Use `snapshots` to list frozen runs. Query `pit --as-of YYYY-MM-DD --known-at TI
 Add `--research month` or `--research ytd` for reported subscription multiples, pricing, market capitalisation and cornerstone allocations. Missing tables remain blank. Reconcile investor identities manually. Optional local prospectus PDFs require `--prospectuses DIR` and a source index.
 
 Use `--aftermarket recent` to refresh the current and previous listing cohorts. D1, D5 and D20 count traded sessions. A missing quotation blocks later ordinals until resolved. Monthly summaries separate valid observations from pending and blocked deals. The matched subset requires multiple sources to agree on that session’s unadjusted close and share volume. The optional turnover ratio requires issued shares from the same research run.
+
+Use `--pipeline recent` to collect three months of application proofs, post-hearing information packs, official HKEX queue figures and CSRC disclosures. First appearances and possible refilings are based on the available name history. The queue comes from the official monthly report. CSRC flows use publication dates, with signature dates reported separately. Later application statuses are withheld on historical backfills.
 
 ### Sources and scheduling
 
